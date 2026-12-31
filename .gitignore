@@ -6,3 +6,4 @@ devices.json
 *.keystore
 key.properties
 .env
+.cody/

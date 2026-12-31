@@ -62,6 +62,11 @@ def main():
     os.makedirs(out, exist_ok=True)
     key = server()
     for name, prompt in jobs["files"].items():
+        # Finished jobs are recorded so an interrupted queue can simply be rerun.
+        done = os.path.join(".cody", os.path.basename(sys.argv[1]) + "." + name + ".done")
+        if os.path.exists(done):
+            print(name, "already done", flush=True)
+            continue
         start = time.time()
         if isinstance(prompt, dict):  # fix job: current file plus review notes
             code = open(prompt["edit"]).read()
@@ -70,6 +75,9 @@ def main():
         try:
             text, finish = job(key, jobs["system"], prompt)
             open(os.path.join(out, name), "w").write(text)
+            if finish == "stop":
+                os.makedirs(".cody", exist_ok=True)
+                open(done, "w").close()
             print(name, finish, len(text.splitlines()), "lines", f"{time.time()-start:.0f}s", flush=True)
         except urllib.error.HTTPError as e:
             print(name, "FAILED", e.code, e.read().decode()[:200], flush=True)

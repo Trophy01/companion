@@ -76,7 +76,8 @@ The APK lands in `app/build/app/outputs/flutter-apk/`. Install it from the PC wi
 
 The owner wants Cody (Qwen) to write most of the code and a stronger model to specify and review it.
 
-- Run on the PC: `python3 cody/cody.py cody/jobs.json server`
+- Run on the PC: `setsid -f bash cody/queue.sh`, progress in `.cody/queue.log`. Rerunning skips finished
+  jobs; delete `.cody/<jobs file>.<name>.done` to redo one.
 - Limits: 16k context in total, and replies above 2,048 tokens per request are only known to
   fail at 3,072 and higher. Ask for one file under 150 lines per job.
 - Running Cody through `hermes -p cody` with full tools stalls, because the prompt is too large.
