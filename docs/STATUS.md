@@ -22,7 +22,7 @@ Update this file in the same commit as the work it describes.
    wallpaper. Review each one, then run the hub on the PC and check every topic publishes.
 2. **Screens (Cody):** `python3 cody/cody.py cody/jobs_ui.json app/lib/views` writes the pairing,
    media bar, main and media screens. Review, then `flutter analyze` and build in the cloud.
-3. `app/lib/views/agent_view.dart` needs at least a placeholder before the app compiles.
+3. `app/lib/views/agent_view.dart` is a placeholder; the real one is step 8.
 4. Replace the template's `app/test/widget_test.dart` with real tests.
 5. Render the screens with sample data and polish them.
 6. **First install on the tablet.** Test with each screen off, Wi-Fi off, and the laptop suspended.
