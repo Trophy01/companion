@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
-
 import 'package:material_ui/material_ui.dart';
 import '../core/look.dart';
 import '../core/pc.dart';
@@ -17,7 +15,10 @@ class MediaView extends StatelessWidget {
         Expanded(
           flex: 6,
           child: TopicBuilder('media', (context, Json d) {
-            final players = (d['players'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+            final players = (d['players'] as List?)
+                    ?.cast<Map<String, dynamic>>()
+                    .toList() ??
+                <Map<String, dynamic>>[];
             final activeName = d['active'] as String?;
             final active = players.firstWhere(
               (p) => p['name'] == activeName,
@@ -47,8 +48,8 @@ class MediaView extends StatelessWidget {
                           onTap: isActive ? null : () => runCommand(context, 'media.player', args: {'player': pName}),
                           child: Chip(
                             label: Text(pName ?? 'Unknown'),
-                            backgroundColor: isActive ? AppTheme.of(context).p.accent : AppTheme.of(context).p.surface,
-                            labelStyle: TextStyle(color: isActive ? AppTheme.of(context).p.onAccent : AppTheme.of(context).p.text),
+                            backgroundColor: isActive ? AppTheme.of(context).accent : AppTheme.of(context).surface,
+                            labelStyle: TextStyle(color: isActive ? AppTheme.of(context).onAccent : AppTheme.of(context).text),
                           ),
                         );
                       }).toList(),
@@ -65,7 +66,7 @@ class MediaView extends StatelessWidget {
                           children: [
                             Text(title, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold), maxLines: 2, overflow: TextOverflow.ellipsis),
                             const SizedBox(height: 8),
-                            Text(artist, style: TextStyle(fontSize: 18, color: AppTheme.of(context).p.dim)),
+                            Text(artist, style: TextStyle(fontSize: 18, color: AppTheme.of(context).dim)),
                             const SizedBox(height: 24),
                             SeekBarWidget(
                               length: length?.toDouble(),
@@ -97,7 +98,6 @@ class MediaView extends StatelessWidget {
                   final volume = (d['volume'] as num?)?.toInt() ?? 0;
                   final outputs = (d['outputs'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
                   final defaultOutput = d['default'] as String?;
-                  final apps = (d['apps'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
 
                   return Glass(
                     padding: const EdgeInsets.all(16),
@@ -117,7 +117,7 @@ class MediaView extends StatelessWidget {
                                 onTap: isDefault ? null : () => runCommand(context, 'audio.set_output', args: {'output': oName}),
                                 child: Row(
                                   children: [
-                                    Icon(isDefault ? Icons.check_circle : Icons.circle_outlined, color: isDefault ? AppTheme.of(context).p.good : AppTheme.of(context).p.dim),
+                                    Icon(isDefault ? Icons.check_circle : Icons.circle_outlined, color: isDefault ? AppTheme.of(context).good : AppTheme.of(context).dim),
                                     const SizedBox(width: 8),
                                     Text(oLabel),
                                   ],
@@ -143,7 +143,7 @@ class MediaView extends StatelessWidget {
                         const Text('Apps', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                         const SizedBox(height: 8),
                         if (apps.isEmpty)
-                          Text('No apps are playing sound', style: TextStyle(color: AppTheme.of(context).p.dim))
+                          Text('No apps are playing sound', style: TextStyle(color: AppTheme.of(context).dim))
                         else
                           Expanded(
                             child: ListView(
@@ -159,7 +159,7 @@ class MediaView extends StatelessWidget {
                                         Expanded(child: Text(name)),
                                         Tap(
                                           onTap: () => runCommand(context, 'audio.set_app_mute', args: {'id': id, 'muted': !muted}),
-                                          child: Icon(muted ? Icons.volume_off : Icons.volume_up, color: muted ? AppTheme.of(context).p.bad : AppTheme.of(context).p.text),
+                                          child: Icon(muted ? Icons.volume_off : Icons.volume_up, color: muted ? AppTheme.of(context).bad : AppTheme.of(context).text),
                                         ),
                                         const SizedBox(width: 8),
                                         Expanded(
@@ -241,7 +241,7 @@ class _SeekBarWidgetState extends State<SeekBarWidget> {
     super.dispose();
   }
 
-  void_updatePosition() {
+  void _updatePosition() {
     if (widget.position != null) {
       _localPos = widget.position!;
     }
@@ -277,7 +277,7 @@ class _SeekBarWidgetState extends State<SeekBarWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).p;
+    final p = AppTheme.of(context);
     final isDisabled = !widget.canSeek || widget.length == null;
     final displayPos = _isDragging ? _localPos : (_localPos);
     final maxLen = widget.length ?? 0;
@@ -294,7 +294,7 @@ class _SeekBarWidgetState extends State<SeekBarWidget> {
           ],
         ),
         Slider(
-          value: value.clamp(0.0, 1.0),
+          value: value.clamp(0.0, 1.0).toDouble(),
           onChanged: isDisabled ? null : (v) {
             setState(() {
               _isDragging = true;

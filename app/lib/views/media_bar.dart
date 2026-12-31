@@ -59,7 +59,7 @@ class _AlbumArtState extends State<AlbumArt> {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).colors;
+    final p = AppTheme.of(context);
     final hasImage = _bytes != null && !_error;
     return SizedBox(
       width: widget.size,
@@ -95,12 +95,15 @@ class MediaBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).colors;
+    final p = AppTheme.of(context);
     return TopicBuilder('media', (context, Json d) {
-      final players = (d['players'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+      final players = (d['players'] as List?)
+              ?.cast<Map<String, dynamic>>()
+              .toList() ??
+          <Map<String, dynamic>>[];
       final activeName = d['active'] as String?;
       final player = players.firstWhere(
-        (p) => p['name'] as String? == activeName,
+        (playerData) => (playerData['name'] as String?) == activeName,
         orElse: () => <String, dynamic>{},
       );
       final title = (player['title'] as String?) ?? 'Nothing playing';
@@ -165,7 +168,7 @@ class _MediaControls extends StatelessWidget {
       children: [
         Tap(
           onTap: hasPlayer ? () => runCommand(context, 'media.previous') : null,
-          child: Container(width: 48, height: 48, child: Icon(Icons.skip_previous, color: AppTheme.of(context).colors.text)),
+          child: Container(width: 48, height: 48, child: Icon(Icons.skip_previous, color: AppTheme.of(context).text)),
         ),
         const SizedBox(width: 8),
         Tap(
@@ -173,14 +176,14 @@ class _MediaControls extends StatelessWidget {
           child: Container(
             width: 60,
             height: 48,
-            decoration: BoxDecoration(color: AppTheme.of(context).colors.accent, borderRadius: BorderRadius.circular(24)),
-            child: Icon(Icons.play_arrow, color: AppTheme.of(context).colors.onAccent),
+            decoration: BoxDecoration(color: AppTheme.of(context).accent, borderRadius: BorderRadius.circular(24)),
+            child: Icon(Icons.play_arrow, color: AppTheme.of(context).onAccent),
           ),
         ),
         const SizedBox(width: 8),
         Tap(
           onTap: hasPlayer ? () => runCommand(context, 'media.next') : null,
-          child: Container(width: 48, height: 48, child: Icon(Icons.skip_next, color: AppTheme.of(context).colors.text)),
+          child: Container(width: 48, height: 48, child: Icon(Icons.skip_next, color: AppTheme.of(context).text)),
         ),
       ],
     );
@@ -194,7 +197,7 @@ class _OutputSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).colors;
+    final p = AppTheme.of(context);
     return Tap(
       onTap: () {
         showModalBottomSheet(
@@ -238,7 +241,7 @@ class _OutputSelector extends StatelessWidget {
       child: Container(
         width: 48,
         height: 48,
-        decoration: BoxDecorationshape: BoxShape.circle, color: p.surface),
+        decoration: BoxDecoration(shape: BoxShape.circle, color: p.surface),
         child: Icon(Icons.speaker, color: p.text),
       ),
     );
@@ -306,7 +309,7 @@ class _VolumeSliderState extends State<VolumeSlider> {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).colors;
+    final p = AppTheme.of(context);
     return SizedBox(
       width: 220,
       child: Row(

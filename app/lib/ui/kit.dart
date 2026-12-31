@@ -148,7 +148,7 @@ class _TapState extends State<Tap> {
 }
 
 /// Runs a PC command and shows a short message if it fails.
-Future<void> runCommand(BuildContext context, String name, [Json args = const {}]) async {
+Future<void> runCommand(BuildContext context, String name, {Json args = const {}}) async {
   final messenger = ScaffoldMessenger.of(context);
   try {
     await Pc.instance.send(name, args);

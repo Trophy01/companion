@@ -1,17 +1,8 @@
 import 'dart:async';
-import 'dart:typed_data';
-import 'package:flutter/material.dart';
 import 'package:material_ui/material_ui.dart';
 import '../core/look.dart';
 import '../core/pc.dart';
 import '../ui/kit.dart';
-
-class FoundPc {
-  final String host;
-  final String address;
-  final int port;
-  const FoundPc({required this.host, required this.address, required this.port});
-}
 
 class PairingView extends StatefulWidget {
   const PairingView({super.key});

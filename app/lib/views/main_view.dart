@@ -1,5 +1,4 @@
-import 'dart:async';
-import 'dart:typed_data';
+import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import '../core/look.dart';
 import '../core/pc.dart';
@@ -27,7 +26,7 @@ class MainView extends StatelessWidget {
                     Expanded(
                       child: TopicBuilder('stats', (context, Json d) => NetworkCard(data: d)),
                     ),
-                    kGap,
+                    const SizedBox(height: kGap),
                     Expanded(
                       child: TopicBuilder('agents', (context, Json d) => AgentsCard(data: d)),
                     ),
@@ -41,7 +40,7 @@ class MainView extends StatelessWidget {
             ],
           ),
         ),
-        kGap,
+        const SizedBox(height: kGap),
         MediaBar(),
       ],
     );
@@ -54,11 +53,11 @@ class SystemCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).palette;
+    final p = AppTheme.of(context);
     final cpu = (data['cpu'] as num?)?.toDouble() ?? 0;
     final memUsed = (data['mem_used'] as num?)?.toInt() ?? 0;
     final memTotal = (data['mem_total'] as num?)?.toInt() ?? 1;
-    final memPct = memTotal > 0 ? (memUsed / memTotal * 100).clamp(0, 100) : 0;
+    final memPct = memTotal > 0 ? (memUsed / memTotal * 100).clamp(0, 100).toDouble() : 0.0;
     final temp = data['temp'] as num?;
     final fan = data['fan'] as num?;
     final battery = data['battery'] as Map<String, dynamic>?;
@@ -105,15 +104,15 @@ class SystemCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 16),
-            _Row('Temp', temp != null ? '${temp.toInt()}°C' : '–'),
-            _Row('Fan', fan != null ? '${fan.toInt()} RPM' : '–'),
+            _row('Temp', temp != null ? '${temp.toInt()}°C' : '–'),
+            _row('Fan', fan != null ? '${fan.toInt()} RPM' : '–'),
             if (battery != null)
-              _Row('Battery', '${battery['percent'] ?? '–'}% ${battery['charging'] == true ? '(Charging)' : ''}'),
+              _row('Battery', '${battery['percent'] ?? '–'}% ${battery['charging'] == true ? '(Charging)' : ''}'),
             ...disks.map((d) {
               final mount = d['mount'] as String? ?? 'Unknown';
               final used = (d['used'] as num?)?.toInt() ?? 0;
               final total = (d['total'] as num?)?.toInt() ?? 1;
-              final pct = total > 0 ? used / total : 0;
+              final pct = total > 0 ? used / total : 0.0;
               return Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Column(
@@ -126,14 +125,14 @@ class SystemCard extends StatelessWidget {
               );
             }),
             const SizedBox(height: 8),
-            _Row('Uptime', _formatUptime(uptime)),
+            _row('Uptime', _formatUptime(uptime)),
           ],
         ),
       ),
     );
   }
 
-  Widget _Row(String label, String value) {
+  Widget _row(String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -170,8 +169,8 @@ class _GaugePainter extends CustomPainter {
     canvas.drawCircle(center, radius, Paint()..color = color.withValues(alpha: 0.1));
     canvas.drawArc(
       Rect.fromCircle(center: center, radius: radius),
-      -Math.pi / 2,
-      2 * Math.pi * (value / 100),
+      -math.pi / 2,
+      2 * math.pi * (value / 100),
       false,
       paint,
     );
@@ -192,7 +191,7 @@ class NetworkCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).palette;
+    final p = AppTheme.of(context);
     final net = data['net'] as Map<String, dynamic>?;
     final down = (net?['down'] as num?)?.toInt() ?? 0;
     final up = (net?['up'] as num?)?.toInt() ?? 0;
@@ -233,12 +232,12 @@ class NetworkCard extends StatelessWidget {
 }
 
 class AgentsCard extends StatelessWidget {
-  final Jsondata;
+  final Json data;
   const AgentsCard({super.key, required this.data});
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).palette;
+    final p = AppTheme.of(context);
     final agents = (data['agents'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
 
     return Glass(
@@ -298,7 +297,7 @@ class NotificationsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = AppTheme.of(context).palette;
+    final p = AppTheme.of(context);
     final items = (data['items'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
     final unread = (data['unread'] as num?)?.toInt() ?? 0;
 

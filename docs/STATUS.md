@@ -10,6 +10,18 @@ Update this file in the same commit as the work it describes.
 
 - App core passes `flutter analyze` (compiles; not yet run on a device).
 
+## Current handoff (2026-12-31)
+
+- Repaired the screen draft's duplicate Flutter/material imports, duplicate pairing type,
+  `runCommand` argument mismatch, malformed `BoxDecoration`, bad palette access, invalid
+  numeric/list typing, and other reported compile issues. The stats fan-reading block was
+  also corrected.
+- Python compilation passes and Dart's formatter can parse the app sources. Full
+  `flutter analyze` and APK build remain unverified: this workspace's Flutter launcher
+  reports `unionfs failed`, and the read-only SDK cannot update its engine cache. The
+  cloud toolchain and Hermes laptop session are not connected to this workspace.
+- No APK has been produced or transferred from this workspace.
+
 ## Written, never run
 
 - `server/main.py`, `server/base.py`
