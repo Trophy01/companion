@@ -1,0 +1,329 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:material_ui/material_ui.dart';
+import '../core/look.dart';
+import '../core/pc.dart';
+import '../ui/kit.dart';
+
+class AlbumArt extends StatefulWidget {
+  final String? url;
+  final double size;
+  final double radius;
+
+  const AlbumArt({super.key, required this.url, required this.size, this.radius = 18});
+
+  @override
+  State<AlbumArt> createState() => _AlbumArtState();
+}
+
+class _AlbumArtState extends State<AlbumArt> {
+  Uint8List? _bytes;
+  bool _error = false;
+  String? _currentUrl;
+  Timer? _fadeTimer;
+
+  @override
+  void didUpdateWidget(covariant AlbumArt oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.url != oldWidget.url) {
+      _loadImage(widget.url);
+    }
+  }
+
+  Future<void> _loadImage(String? url) async {
+    if (url == null || url.isEmpty) {
+      if (mounted) setState(() { _bytes = null; _error = false; });
+      return;
+    }
+    if (_currentUrl == url) return;
+    _currentUrl = url;
+    try {
+      final data = await Pc.instance.bytes('/art', {'url': url});
+      if (mounted && _currentUrl == url) {
+        setState(() { _bytes = data; _error = false; });
+      }
+    } catch (_) {
+      if (mounted && _currentUrl == url) {
+        setState(() { _bytes = null; _error = true; });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _currentUrl = null;
+    _fadeTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context).colors;
+    final hasImage = _bytes != null && !_error;
+    return SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 500),
+        child: hasImage
+            ? ClipRRect(
+                key: ValueKey<int>(_bytes.hashCode),
+                borderRadius: BorderRadius.circular(widget.radius),
+                child: Image.memory(
+                  _bytes!,
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  cacheWidth: 600,
+                ),
+              )
+            : Container(
+                key: const ValueKey<String>('empty'),
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(widget.radius),
+                ),
+                child: Icon(Icons.music_note, color: p.faint, size: widget.size * 0.5),
+              ),
+      ),
+    );
+  }
+}
+
+class MediaBar extends StatelessWidget {
+  const MediaBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context).colors;
+    return TopicBuilder('media', (context, Json d) {
+      final players = (d['players'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+      final activeName = d['active'] as String?;
+      final player = players.firstWhere(
+        (p) => p['name'] as String? == activeName,
+        orElse: () => <String, dynamic>{},
+      );
+      final title = (player['title'] as String?) ?? 'Nothing playing';
+      final artist = (player['artist'] as String?) ?? '';
+      final artUrl = player['art_url'] as String?;
+      final hasPlayer = activeName != null && activeName.isNotEmpty;
+
+      return TopicBuilder('audio', (context, Json a) {
+        final volume = (a['volume'] as num?)?.toInt() ?? 0;
+        final muted = a['muted'] as bool? ?? false;
+        final defaultOutput = a['default'] as String?;
+        final outputs = (a['outputs'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+
+        return Glass(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              AlbumArt(url: artUrl, size: 76),
+              const SizedBox(width: kGap),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    Text(artist, style: const TextStyle(fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
+              const SizedBox(width: kGap),
+              _MediaControls(hasPlayer: hasPlayer),
+              const SizedBox(width: kGap),
+              Tap(
+                onTap: () => runCommand(context, 'audio.set_mute', args: {'muted': !muted}),
+                child: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: muted ? p.accent : p.surface),
+                  child: Icon(muted ? Icons.volume_off : Icons.volume_up, color: muted ? p.onAccent : p.text),
+                ),
+              ),
+              const SizedBox(width: kGap),
+              VolumeSlider(value: volume, onChanged: (v) => runCommand(context, 'audio.set_volume', args: {'volume': v})),
+              const SizedBox(width: kGap),
+              _OutputSelector(outputs: outputs, defaultOutput: defaultOutput),
+            ],
+          ),
+        );
+      });
+    });
+  }
+}
+
+class _MediaControls extends StatelessWidget {
+  final bool hasPlayer;
+  const _MediaControls({required this.hasPlayer});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Tap(
+          onTap: hasPlayer ? () => runCommand(context, 'media.previous') : null,
+          child: Container(width: 48, height: 48, child: Icon(Icons.skip_previous, color: AppTheme.of(context).colors.text)),
+        ),
+        const SizedBox(width: 8),
+        Tap(
+          onTap: hasPlayer ? () => runCommand(context, 'media.play_pause') : null,
+          child: Container(
+            width: 60,
+            height: 48,
+            decoration: BoxDecoration(color: AppTheme.of(context).colors.accent, borderRadius: BorderRadius.circular(24)),
+            child: Icon(Icons.play_arrow, color: AppTheme.of(context).colors.onAccent),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Tap(
+          onTap: hasPlayer ? () => runCommand(context, 'media.next') : null,
+          child: Container(width: 48, height: 48, child: Icon(Icons.skip_next, color: AppTheme.of(context).colors.text)),
+        ),
+      ],
+    );
+  }
+}
+
+class _OutputSelector extends StatelessWidget {
+  final List<Map<String, dynamic>> outputs;
+  final String? defaultOutput;
+  const _OutputSelector({required this.outputs, required this.defaultOutput});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context).colors;
+    return Tap(
+      onTap: () {
+        showModalBottomSheet(
+          context: context,
+          backgroundColor: Colors.transparent,
+          builder: (ctx) {
+            return Container(
+              color: Colors.transparent,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: outputs.map((o) {
+                  final name = o['name'] as String?;
+                  final kind = o['kind'] as String?;
+                  final label = o['label'] as String? ?? name ?? 'Unknown';
+                  final isDefault = name == defaultOutput;
+                  return Tap(
+                    onTap: () {
+                      runCommand(context, 'audio.set_output', args: {'output': name});
+                      Navigator.of(context).pop();
+                    },
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(color: p.surface, borderRadius: BorderRadius.circular(8)),
+                      child: Row(
+                        children: [
+                          Icon(kind == 'bluetooth' ? Icons.bluetooth : Icons.speaker, color: p.text),
+                          const SizedBox(width: 16),
+                          Expanded(child: Text(label, style: const TextStyle(fontSize: 16))),
+                          if (isDefault) Icon(Icons.check, color: p.accent),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            );
+          },
+        );
+      },
+      child: Container(
+        width: 48,
+        height: 48,
+        decoration: BoxDecorationshape: BoxShape.circle, color: p.surface),
+        child: Icon(Icons.speaker, color: p.text),
+      ),
+    );
+  }
+}
+
+class VolumeSlider extends StatefulWidget {
+  final int value;
+  final ValueChanged<int> onChanged;
+
+  const VolumeSlider({super.key, required this.value, required this.onChanged});
+
+  @override
+  State<VolumeSlider> createState() => _VolumeSliderState();
+}
+
+class _VolumeSliderState extends State<VolumeSlider> {
+  double _localValue = 0.0;
+  Timer? _debounceTimer;
+  Timer? _releaseHoldTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _localValue = widget.value.toDouble();
+  }
+
+  @override
+  void didUpdateWidget(covariant VolumeSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value) {
+      if (_releaseHoldTimer == null) {
+        _localValue = widget.value.toDouble();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    _releaseHoldTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onChanged(double value) {
+    _localValue = value;
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(const Duration(milliseconds: 60), () {
+      if (mounted) {
+        widget.onChanged(_localValue.round());
+      }
+    });
+  }
+
+  void _onRelease() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _releaseHoldTimer = Timer(const Duration(milliseconds: 400), () {
+      if (mounted) {
+        _localValue = widget.value.toDouble();
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context).colors;
+    return SizedBox(
+      width: 220,
+      child: Row(
+        children: [
+          Expanded(
+            child: Slider(
+              value: _localValue,
+              min: 0,
+              max: 100,
+              activeColor: p.accent,
+              onChanged: _onChanged,
+              onChangeEnd: (_) => _onRelease(),
+            ),
+          ),
+          Text('${_localValue.round()}%', style: const TextStyle(fontSize: 14)),
+        ],
+      ),
+    );
+  }
+}
