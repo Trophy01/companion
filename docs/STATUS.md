@@ -8,24 +8,23 @@ Update this file in the same commit as the work it describes.
 - Capturing desktop notifications with `busctl --user monitor`.
 - Reading media, volume, sensors and the wallpaper path on the PC by hand.
 
+- App core passes `flutter analyze` (compiles; not yet run on a device).
+
 ## Written, never run
 
 - `server/main.py`, `server/base.py`
 - `app/lib/core/pc.dart`, `app/lib/core/look.dart`, `app/lib/ui/kit.dart`
-- `cody/cody.py`
+- `app/lib/main.dart` (shell, lifecycle, tabs)
 
 ## Next, in order
 
 1. **PC modules (Cody):** run `cody/jobs.json` to get media, audio, stats, notifications and
    wallpaper. Review each one, then run the hub on the PC and check every topic publishes.
-2. **Compile the app core:** add `crypto`, `shared_preferences` and `wakelock_plus`. The template
-   imports `package:material_ui/material_ui.dart`; the core files import
-   `package:flutter/material.dart`. Pick one. Then make `flutter analyze` clean.
-3. **App shell:** immersive landscape, dimmed wallpaper with cross-fade, top-right view switcher,
-   calls to `Pc.pause()` / `Pc.resume()` on lifecycle changes, "PC asleep" state.
-   The manifest needs the `INTERNET` permission for release builds.
-4. **Pairing screen:** discover, `startPairing`, enter the 6-digit code shown on the PC.
-5. **Main view**, then **Media view**.
+2. **Screens (Cody):** `python3 cody/cody.py cody/jobs_ui.json app/lib/views` writes the pairing,
+   media bar, main and media screens. Review, then `flutter analyze` and build in the cloud.
+3. `app/lib/views/agent_view.dart` needs at least a placeholder before the app compiles.
+4. Replace the template's `app/test/widget_test.dart` with real tests.
+5. Render the screens with sample data and polish them.
 6. **First install on the tablet.** Test with each screen off, Wi-Fi off, and the laptop suspended.
 7. **`server/system.py`:** lock, suspend, workspaces, brightness, wallpaper picker.
    Suspend and power actions need a confirmation on the tablet.
