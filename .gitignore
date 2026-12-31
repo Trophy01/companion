@@ -1,0 +1,8 @@
+__pycache__/
+*.log
+*.pem
+devices.json
+*.jks
+*.keystore
+key.properties
+.env
