@@ -18,8 +18,10 @@ Update this file in the same commit as the work it describes.
 
 ## Next, in order
 
-1. **PC modules (Cody):** run `cody/jobs.json` to get media, audio, stats, notifications and
-   wallpaper. Review each one, then run the hub on the PC and check every topic publishes.
+1. **PC modules (Cody):** first versions come from `cody/jobs.json`. The first `media.py` and
+   `audio.py` had real bugs; `python3 cody/cody.py cody/jobs_fix.json server` sends the review notes
+   back. Review stats, notifications and wallpaper the same way, then run the hub on the PC and check
+   that every topic publishes and every command works.
 2. **Screens (Cody):** `python3 cody/cody.py cody/jobs_ui.json app/lib/views` writes the pairing,
    media bar, main and media screens. Review, then `flutter analyze` and build in the cloud.
 3. `app/lib/views/agent_view.dart` is a placeholder; the real one is step 8.

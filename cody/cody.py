@@ -63,6 +63,10 @@ def main():
     key = server()
     for name, prompt in jobs["files"].items():
         start = time.time()
+        if isinstance(prompt, dict):  # fix job: current file plus review notes
+            code = open(prompt["edit"]).read()
+            prompt = (f"Fix this file and return the complete corrected file.\nReview notes:\n"
+                      f"{prompt['notes']}\n\nCurrent {name}:\n{code}")
         try:
             text, finish = job(key, jobs["system"], prompt)
             open(os.path.join(out, name), "w").write(text)

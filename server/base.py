@@ -37,14 +37,14 @@ class Module:
     topic = ""
 
     def __init__(self, publish):
-        self._publish = publish
+        self._hub_publish = publish
         self.commands = {}
         self.last = None
 
     async def publish(self, data):
         if data != self.last:
             self.last = data
-            await self._publish(self.topic, data)
+            await self._hub_publish(self.topic, data)
 
     async def run(self):
         raise NotImplementedError
