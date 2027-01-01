@@ -298,7 +298,8 @@ class _VolumeSliderState extends State<VolumeSlider> {
   late final VolumeCommandQueue _queue;
   bool _isDragging = false;
   bool _needsRemoteReconciliation = false;
-  bool _discardInterruptedDrag = false;
+  bool _interruptedGesture = false;
+  bool _topicChangedDuringGesture = false;
 
   @override
   void initState() {
@@ -314,14 +315,29 @@ class _VolumeSliderState extends State<VolumeSlider> {
   @override
   void didUpdateWidget(covariant VolumeSlider oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_needsRemoteReconciliation &&
-        !identical(widget.topicRevision, oldWidget.topicRevision)) {
+    final topicUpdated =
+        !identical(widget.topicRevision, oldWidget.topicRevision);
+    final valueUpdated = widget.value != oldWidget.value;
+
+    if (_isDragging && (topicUpdated || valueUpdated)) {
+      _topicChangedDuringGesture = true;
+      if (_interruptedGesture) {
+        _localValue = widget.value.toDouble();
+        _needsRemoteReconciliation = false;
+      } else if (_needsRemoteReconciliation) {
+        _needsRemoteReconciliation = false;
+      }
+      return;
+    }
+
+    if (_needsRemoteReconciliation && (topicUpdated || valueUpdated)) {
       _localValue = widget.value.toDouble();
       _needsRemoteReconciliation = false;
-    } else if (widget.value != oldWidget.value) {
-      if (!_isDragging && _releaseHoldTimer == null) {
-        _localValue = widget.value.toDouble();
-      }
+    } else if (_releaseHoldTimer != null &&
+        (topicUpdated || valueUpdated)) {
+      _topicChangedDuringGesture = true;
+    } else if (valueUpdated) {
+      _localValue = widget.value.toDouble();
     }
   }
 
@@ -336,16 +352,16 @@ class _VolumeSliderState extends State<VolumeSlider> {
   void _onConnectionChanged() {
     if (!Pc.instance.online && _isDragging) {
       _needsRemoteReconciliation = true;
-      _discardInterruptedDrag = true;
+      _interruptedGesture = true;
     }
     _queue.connectionChanged();
   }
 
   void _onChangeStart(double _) {
+    _releaseHoldTimer?.cancel();
+    _releaseHoldTimer = null;
+    _topicChangedDuringGesture = false;
     _isDragging = true;
-    if (_needsRemoteReconciliation) {
-      _discardInterruptedDrag = true;
-    }
     if (!Pc.instance.online) {
       _needsRemoteReconciliation = true;
     }
@@ -353,7 +369,7 @@ class _VolumeSliderState extends State<VolumeSlider> {
 
   void _onChanged(double value) {
     setState(() => _localValue = value);
-    if (_discardInterruptedDrag) return;
+    if (_interruptedGesture) return;
     if (!Pc.instance.online) {
       _needsRemoteReconciliation = true;
     }
@@ -362,8 +378,8 @@ class _VolumeSliderState extends State<VolumeSlider> {
 
   void _onRelease(double value) {
     _isDragging = false;
-    final discardRelease = _discardInterruptedDrag;
-    _discardInterruptedDrag = false;
+    final discardRelease = _interruptedGesture && Pc.instance.online;
+    _interruptedGesture = false;
     if (!discardRelease) {
       _needsRemoteReconciliation = false;
       _queue.release(value.round());
@@ -374,9 +390,12 @@ class _VolumeSliderState extends State<VolumeSlider> {
     _releaseHoldTimer = Timer(const Duration(milliseconds: 400), () {
       if (mounted) {
         _releaseHoldTimer = null;
-        if (Pc.instance.online && !_needsRemoteReconciliation) {
+        if (Pc.instance.online &&
+            !_needsRemoteReconciliation &&
+            !_topicChangedDuringGesture) {
           _localValue = widget.value.toDouble();
         }
+        _topicChangedDuringGesture = false;
         setState(() {});
       }
     });

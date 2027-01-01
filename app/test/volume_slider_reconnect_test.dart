@@ -159,4 +159,132 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'a new drag is accepted while waiting for the reconnect topic update',
+    (tester) async {
+      final pc = Pc.instance;
+      final previousStatus = pc.status;
+      addTearDown(() {
+        pc.status = previousStatus;
+        pc.notifyListeners();
+      });
+      pc.status = PcStatus.online;
+      pc.notifyListeners();
+
+      final sent = <int>[];
+      var topicRevision = Object();
+      Widget buildSlider() => MaterialApp(
+            home: AppTheme(
+              palette: const Palette(),
+              child: Scaffold(
+                body: VolumeSlider(
+                  value: 30,
+                  topicRevision: topicRevision,
+                  onChanged: (value) async {
+                    sent.add(value);
+                  },
+                ),
+              ),
+            ),
+          );
+      await tester.pumpWidget(buildSlider());
+      final slider = find.byType(Slider);
+      var rect = tester.getRect(slider);
+
+      final interruptedGesture = await tester.startGesture(
+        Offset(rect.left + rect.width * .25, rect.center.dy),
+      );
+      await interruptedGesture.moveTo(
+        Offset(rect.left + rect.width * .8, rect.center.dy),
+      );
+      await tester.pump();
+
+      pc.status = PcStatus.connecting;
+      pc.notifyListeners();
+      await tester.pump();
+      pc.status = PcStatus.online;
+      pc.notifyListeners();
+      await tester.pump();
+      final sentBeforeInterruptedRelease = sent.length;
+      await interruptedGesture.up();
+      await tester.pump();
+      expect(sent, hasLength(sentBeforeInterruptedRelease));
+
+      rect = tester.getRect(slider);
+      final freshGesture = await tester.startGesture(
+        Offset(rect.left + rect.width * .25, rect.center.dy),
+      );
+      await freshGesture.moveTo(
+        Offset(rect.left + rect.width * .7, rect.center.dy),
+      );
+      await tester.pump();
+      final freshValue = tester.widget<Slider>(slider).value.round();
+      expect(sent.length, greaterThan(sentBeforeInterruptedRelease));
+
+      topicRevision = Object();
+      await tester.pumpWidget(buildSlider());
+      expect(tester.widget<Slider>(slider).value.round(), freshValue);
+
+      await freshGesture.up();
+      await tester.pump();
+      expect(sent.last, freshValue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'a release made while offline flushes its exact value after reconnect',
+    (tester) async {
+      final pc = Pc.instance;
+      final previousStatus = pc.status;
+      addTearDown(() {
+        pc.status = previousStatus;
+        pc.notifyListeners();
+      });
+      pc.status = PcStatus.online;
+      pc.notifyListeners();
+
+      final sent = <int>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppTheme(
+            palette: const Palette(),
+            child: Scaffold(
+              body: VolumeSlider(
+                value: 30,
+                topicRevision: Object(),
+                onChanged: (value) async {
+                  sent.add(value);
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final slider = find.byType(Slider);
+      final rect = tester.getRect(slider);
+      final gesture = await tester.startGesture(
+        Offset(rect.left + rect.width * .25, rect.center.dy),
+      );
+      await gesture.moveTo(Offset(rect.left + rect.width * .8, rect.center.dy));
+      await tester.pump();
+
+      pc.status = PcStatus.connecting;
+      pc.notifyListeners();
+      await tester.pump();
+      final sentBeforeRelease = sent.length;
+      final explicitValue = tester.widget<Slider>(slider).value.round();
+      await gesture.up();
+      await tester.pump();
+      expect(sent, hasLength(sentBeforeRelease));
+
+      pc.status = PcStatus.online;
+      pc.notifyListeners();
+      await tester.pump();
+      expect(sent.last, explicitValue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
