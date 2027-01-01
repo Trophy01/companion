@@ -250,7 +250,8 @@ class NotificationsCommandTests(unittest.IsolatedAsyncioTestCase):
             published.append((topic, data))
 
         notifications = Notifications(publish)
-        with patch("notifications.asyncio.create_subprocess_exec",
+        with patch("notifications.sh", new=AsyncMock(return_value="[]")), \
+             patch("notifications.asyncio.create_subprocess_exec",
                    new=AsyncMock(return_value=process)):
             with self.assertRaises(CommandError):
                 await notifications.run()
@@ -281,7 +282,8 @@ class NotificationsCommandTests(unittest.IsolatedAsyncioTestCase):
             published.append((topic, data))
 
         notifications = Notifications(publish)
-        with patch("notifications.asyncio.create_subprocess_exec",
+        with patch("notifications.sh", new=AsyncMock(return_value="[]")), \
+             patch("notifications.asyncio.create_subprocess_exec",
                    new=AsyncMock(return_value=process)):
             with self.assertRaises(CommandError):
                 await notifications.run()
@@ -301,7 +303,8 @@ class NotificationsCommandTests(unittest.IsolatedAsyncioTestCase):
             published.append((topic, data))
 
         notifications = Notifications(publish)
-        with patch("notifications.asyncio.create_subprocess_exec",
+        with patch("notifications.sh", new=AsyncMock(return_value="[]")), \
+             patch("notifications.asyncio.create_subprocess_exec",
                    new=AsyncMock(return_value=process)):
             with self.assertRaises(CommandError):
                 await notifications.run()
@@ -316,7 +319,8 @@ class NotificationsCommandTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         notifications = Notifications(publish)
-        with patch("notifications.asyncio.create_subprocess_exec",
+        with patch("notifications.sh", new=AsyncMock(return_value="[]")), \
+             patch("notifications.asyncio.create_subprocess_exec",
                    new=AsyncMock(return_value=process)):
             task = asyncio.create_task(notifications.run())
             await asyncio.sleep(0)
