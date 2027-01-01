@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../lib/core/pc.dart';
 import '../lib/ui/connection_notice.dart';
@@ -24,7 +24,7 @@ void main() {
     expect(find.text('Check connection'), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 600));
     expect(
-      tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+      tester.widget<FadeTransition>(find.byType(FadeTransition)).opacity.value,
       1,
     );
     online.dispose();
@@ -43,11 +43,14 @@ void main() {
     );
     await tester.pump();
     online.value = true;
+    // Build the new animation target, then sample its interpolated value.
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
 
     final opacity = tester
-        .widget<AnimatedOpacity>(find.byType(AnimatedOpacity))
-        .opacity;
+        .widget<FadeTransition>(find.byType(FadeTransition))
+        .opacity
+        .value;
     expect(opacity, greaterThan(0));
     expect(opacity, lessThan(1));
     await tester.pump(const Duration(milliseconds: 350));

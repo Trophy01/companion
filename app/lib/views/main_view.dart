@@ -238,7 +238,13 @@ class AgentsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = AppTheme.of(context);
-    final agents = (data['agents'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    final rawAgents = data['agents'];
+    final agents = rawAgents is Map
+        ? rawAgents.values
+            .whereType<Map>()
+            .map((agent) => agent.cast<String, dynamic>())
+            .toList()
+        : const <Map<String, dynamic>>[];
 
     return Glass(
       padding: const EdgeInsets.all(16),
@@ -252,15 +258,20 @@ class AgentsCard extends StatelessWidget {
                 ? const Center(child: Text('No agents running'))
                 : ListView(
                     children: agents.map((a) {
-                      final name = a['name'] as String? ?? 'Unknown';
+                      final label = a['label'] as String? ?? 'Unknown';
+                      final id = a['id'] as String? ?? label;
                       final status = a['status'] as String? ?? 'idle';
                       final detail = a['detail'] as String? ?? '';
-                      final isWorking = status == 'working';
+                      final isWorking =
+                          status == 'working' ||
+                          status == 'running' ||
+                          status == 'active';
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
                         child: Row(
                           children: [
                             Container(
+                              key: ValueKey('agent-status-$id'),
                               width: 12,
                               height: 12,
                               decoration: BoxDecoration(
@@ -273,7 +284,7 @@ class AgentsCard extends StatelessWidget {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(name, style: const TextStyle(fontSize: 14)),
+                                  Text(label, style: const TextStyle(fontSize: 14)),
                                   if (detail.isNotEmpty)
                                     Text(detail, style: TextStyle(fontSize: 12, color: p.dim)),
                                 ],

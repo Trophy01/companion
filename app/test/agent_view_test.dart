@@ -302,6 +302,7 @@ void main() {
       'output': 'All green',
     });
     await tester.pump();
+    await tester.pump();
     expect(find.text('done'), findsOneWidget);
     expect(find.text('All green'), findsOneWidget);
   });
