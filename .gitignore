@@ -7,3 +7,4 @@ devices.json
 key.properties
 .env
 .cody/
+.worktrees/
