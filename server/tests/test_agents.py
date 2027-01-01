@@ -1,15 +1,17 @@
 import asyncio
 import json
+import os
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from agent_providers import antigravity, claude, codex, copilot, hermes, redact_secrets
-from agents import Agents
-from base import CommandError
+from agents import MAX_CONCURRENT_CHAT_JOBS, Agents
+from base import CommandError, sh as real_sh
 
 
 def _create_hermes_fixture(root: Path, now: float) -> None:
@@ -481,6 +483,185 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["output"], "Hello from Hermes")
         self.assertEqual(self.mod._jobs, {})
+        self.assertEqual(self.mod._job_tasks, {})
+
+    async def test_hermes_chat_enforces_concurrency_limit_and_rejects_excess(self):
+        for bad_limit in (0, -1, True):
+            with self.subTest(bad_limit=bad_limit):
+                with self.assertRaises(ValueError):
+                    Agents(lambda *_: None, max_concurrent_chats=bad_limit)
+
+        self.assertEqual(self.mod._max_concurrent_chats, MAX_CONCURRENT_CHAT_JOBS)
+        gate = asyncio.Event()
+        started = 0
+
+        async def blocking_sh(*_argv, **_kwargs):
+            nonlocal started
+            started += 1
+            await gate.wait()
+            return "done"
+
+        with patch("agents.sh", side_effect=blocking_sh):
+            started_ids = []
+            for idx in range(MAX_CONCURRENT_CHAT_JOBS):
+                res = await self.mod.hermes_chat({"prompt": f"job {idx}"})
+                started_ids.append(res["job_id"])
+
+            self.assertEqual(len(self.mod._job_tasks), MAX_CONCURRENT_CHAT_JOBS)
+            with self.assertRaises(CommandError) as ctx:
+                await self.mod.hermes_chat({"prompt": "one too many"})
+            self.assertIn("Too many concurrent", str(ctx.exception))
+            self.assertEqual(len(self.mod._job_tasks), MAX_CONCURRENT_CHAT_JOBS)
+
+            gate.set()
+            await asyncio.gather(*list(self.mod._job_tasks.values()))
+
+            # Slot is released after completion.
+            res = await self.mod.hermes_chat({"prompt": "after release"})
+            self.assertEqual(res["status"], "started")
+            await asyncio.gather(*list(self.mod._job_tasks.values()))
+
+        self.assertEqual(started, MAX_CONCURRENT_CHAT_JOBS + 1)
+        self.assertEqual(len(self.events), MAX_CONCURRENT_CHAT_JOBS + 1)
+        self.assertEqual(self.mod._jobs, {})
+        self.assertEqual(self.mod._job_tasks, {})
+
+    async def test_hermes_chat_launch_failures_emit_terminal_event_and_refresh(self):
+        failures = [
+            CommandError("hermes is not installed"),
+            PermissionError("Permission denied"),
+            OSError("Exec format error"),
+            ValueError("embedded null byte"),
+        ]
+        for exc in failures:
+            with self.subTest(exc=type(exc).__name__):
+                self.events.clear()
+                self.published.clear()
+                self.mod.last = None
+
+                async def failing_sh(*_argv, _exc=exc, **_kwargs):
+                    raise _exc
+
+                with patch("agents.sh", side_effect=failing_sh):
+                    res = await self.mod.hermes_chat({"prompt": "launch fail"})
+                    await asyncio.gather(*list(self.mod._job_tasks.values()))
+
+                self.assertEqual(self.mod._jobs, {})
+                self.assertEqual(self.mod._job_tasks, {})
+                self.assertEqual(len(self.events), 1)
+                topic, payload = self.events[0]
+                self.assertEqual(topic, "agents")
+                self.assertEqual(payload["kind"], "hermes.chat.result")
+                self.assertEqual(payload["job_id"], res["job_id"])
+                self.assertFalse(payload["ok"])
+                self.assertIsNone(payload["output"])
+                self.assertTrue(payload["error"])
+                self.assertTrue(self.published)
+                self.assertEqual(self.published[-1][1]["pending_jobs"], [])
+
+        # NUL bytes are rejected cleanly before spawning.
+        with self.assertRaises(CommandError):
+            await self.mod.hermes_chat({"prompt": "bad\x00prompt"})
+
+        # Task-creation failure also emits a terminal event and refreshes the snapshot.
+        self.events.clear()
+        self.published.clear()
+        self.mod.last = None
+
+        def fail_create_task(coro):
+            coro.close()
+            raise RuntimeError("loop closed")
+
+        with patch("agents.asyncio.create_task", side_effect=fail_create_task):
+            with self.assertRaises(CommandError):
+                await self.mod.hermes_chat({"prompt": "task fail"})
+
+        self.assertEqual(self.mod._jobs, {})
+        self.assertEqual(self.mod._job_tasks, {})
+        self.assertEqual(len(self.events), 1)
+        self.assertFalse(self.events[0][1]["ok"])
+        self.assertIn("loop closed", self.events[0][1]["error"])
+        self.assertTrue(self.published)
+        self.assertEqual(self.published[-1][1]["pending_jobs"], [])
+
+    async def test_hermes_chat_cancellation_emits_event_and_refreshes_snapshot(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocking_sh(*_argv, **_kwargs):
+            started.set()
+            await release.wait()
+            return "never"
+
+        with patch("agents.sh", side_effect=blocking_sh):
+            res = await self.mod.hermes_chat({"prompt": "wait forever"})
+            job_id = res["job_id"]
+            await started.wait()
+
+            self.assertEqual([j["job_id"] for j in self.published[-1][1]["pending_jobs"]], [job_id])
+            cancel_res = await self.mod.hermes_cancel({"job_id": job_id})
+            self.assertEqual(cancel_res, {"job_id": job_id, "status": "cancelling"})
+
+            results = await asyncio.gather(*list(self.mod._job_tasks.values()), return_exceptions=True)
+            self.assertEqual(len(results), 1)
+            self.assertIsInstance(results[0], asyncio.CancelledError)
+
+        self.assertEqual(self.mod._jobs, {})
+        self.assertEqual(self.mod._job_tasks, {})
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0][1]["job_id"], job_id)
+        self.assertFalse(self.events[0][1]["ok"])
+        self.assertEqual(self.events[0][1]["error"], "Cancelled")
+        self.assertEqual(self.published[-1][1]["pending_jobs"], [])
+
+        with self.assertRaises(CommandError):
+            await self.mod.hermes_cancel({"job_id": job_id})
+
+    async def test_run_shutdown_cancels_and_awaits_active_jobs_and_terminates_process(self):
+        pid_file = self.base / "child.pid"
+        script = (
+            "import os, pathlib, time; "
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); "
+            "time.sleep(60)"
+        )
+
+        async def spawn_real_child(*_argv, timeout=180.0):
+            return await real_sh(sys.executable, "-c", script, timeout=timeout)
+
+        run_task = asyncio.create_task(self.mod.run())
+        await asyncio.sleep(0.05)
+
+        with patch("agents.sh", side_effect=spawn_real_child):
+            res = await self.mod.hermes_chat({"prompt": "long task"})
+            job_id = res["job_id"]
+            job_task = self.mod._job_tasks[job_id]
+
+            deadline = time.monotonic() + 5.0
+            while not pid_file.exists() and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            self.assertTrue(pid_file.exists(), "expected child process to write PID")
+            child_pid = int(pid_file.read_text().strip())
+            os.kill(child_pid, 0)  # confirm child is alive before shutdown
+
+            run_task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await run_task
+
+        self.assertTrue(job_task.done())
+        self.assertTrue(job_task.cancelled())
+        self.assertEqual(self.mod._jobs, {})
+        self.assertEqual(self.mod._job_tasks, {})
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0][1]["job_id"], job_id)
+        self.assertFalse(self.events[0][1]["ok"])
+        self.assertEqual(self.events[0][1]["error"], "Cancelled")
+        self.assertEqual(self.published[-1][1]["pending_jobs"], [])
+
+        with self.assertRaises(CommandError):
+            await self.mod.hermes_chat({"prompt": "during shutdown"})
 
 
 if __name__ == "__main__":

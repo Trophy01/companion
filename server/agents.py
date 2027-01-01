@@ -28,6 +28,7 @@ MAX_CROSS_ACTIVITY = 20
 MAX_PROMPT_LEN = 4000
 MAX_REASON_LEN = 200
 MAX_CHAT_OUTPUT = 12000
+MAX_CONCURRENT_CHAT_JOBS = 2
 CHAT_TIMEOUT = 180.0
 CRON_ACTIONS = {"list", "status", "pause", "resume", "run", "cancel"}
 KANBAN_STATUSES = {"triage", "todo", "ready", "running", "review", "blocked", "scheduled", "done", "archived"}
@@ -37,11 +38,26 @@ AGENT_IDS = ("hermes", "codex", "copilot", "claude", "antigravity")
 class Agents(Module):
     topic = "agents"
 
-    def __init__(self, publish, *, poll_interval: float = POLL_INTERVAL, homes: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        publish,
+        *,
+        poll_interval: float = POLL_INTERVAL,
+        homes: dict[str, Any] | None = None,
+        max_concurrent_chats: int = MAX_CONCURRENT_CHAT_JOBS,
+    ):
         super().__init__(publish)
+        if (
+            isinstance(max_concurrent_chats, bool)
+            or not isinstance(max_concurrent_chats, int)
+            or max_concurrent_chats < 1
+        ):
+            raise ValueError("max_concurrent_chats must be a positive integer")
         self.event = None
         self._poll_interval = poll_interval
         self._homes = homes or {}
+        self._max_concurrent_chats = max_concurrent_chats
+        self._shutting_down = False
         self._caches: dict[str, dict[str, Any]] = {aid: {} for aid in AGENT_IDS}
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_tasks: dict[str, asyncio.Task[Any]] = {}
@@ -149,14 +165,28 @@ class Agents(Module):
             await self.publish(snapshot)
             return snapshot
 
+    async def _safe_refresh_snapshot(self, *, bypass_cache: bool = True) -> None:
+        try:
+            await self._publish_snapshot(bypass_cache=bypass_cache)
+        except Exception:
+            pass
+
+    async def shutdown(self) -> None:
+        self._shutting_down = True
+        tasks = list(self._job_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def run(self):
+        self._shutting_down = False
         try:
             while True:
                 await self._publish_snapshot()
                 await asyncio.sleep(self._poll_interval)
         finally:
-            for task in list(self._job_tasks.values()):
-                task.cancel()
+            await self.shutdown()
 
     async def _emit(self, data: dict[str, Any]) -> None:
         if callable(self.event):
@@ -281,9 +311,14 @@ class Agents(Module):
         return {"tasks": tasks}
 
     async def hermes_chat(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._shutting_down:
+            raise CommandError("Agents module is shutting down")
+
         prompt = args.get("prompt")
         if not isinstance(prompt, str):
             raise CommandError("prompt must be a string")
+        if "\x00" in prompt:
+            raise CommandError("prompt contains invalid characters")
         prompt = prompt.strip()
         if not prompt:
             raise CommandError("prompt cannot be empty")
@@ -309,6 +344,12 @@ class Agents(Module):
             if not safe_model:
                 raise CommandError("Invalid model")
 
+        active_jobs = sum(1 for task in self._job_tasks.values() if not task.done())
+        if max(active_jobs, len(self._jobs)) >= self._max_concurrent_chats:
+            raise CommandError(
+                f"Too many concurrent Hermes chat jobs (max {self._max_concurrent_chats})"
+            )
+
         argv = ["hermes"]
         if safe_profile != "default":
             argv.extend(["-p", safe_profile])
@@ -327,7 +368,22 @@ class Agents(Module):
             "session_id": safe_session,
             "prompt_preview": trunc(prompt, 80),
         }
-        task = asyncio.create_task(self._run_chat_job(job_id, argv, safe_profile, safe_session))
+        try:
+            task = asyncio.create_task(self._run_chat_job(job_id, argv, safe_profile, safe_session))
+        except Exception as exc:
+            self._jobs.pop(job_id, None)
+            error = trunc(f"Failed to launch Hermes chat job: {exc}", 300) or "Failed to launch Hermes chat job"
+            await self._emit({
+                "kind": "hermes.chat.result",
+                "job_id": job_id,
+                "ok": False,
+                "profile": safe_profile,
+                "session_id": safe_session,
+                "output": None,
+                "error": error,
+            })
+            await self._safe_refresh_snapshot(bypass_cache=True)
+            raise CommandError(error)
         self._job_tasks[job_id] = task
         await self._publish_snapshot()
         return {"job_id": job_id, "status": "started", "profile": safe_profile, "session_id": safe_session}
@@ -340,47 +396,44 @@ class Agents(Module):
         session_id: str | None,
     ) -> None:
         ok = True
-        output = ""
-        error = None
+        output: str | None = ""
+        error: str | None = None
         try:
             raw = await sh(*argv, timeout=CHAT_TIMEOUT)
             output = raw[:MAX_CHAT_OUTPUT]
         except asyncio.CancelledError:
             ok = False
+            output = None
             error = "Cancelled"
-            await self._emit({
-                "kind": "hermes.chat.result",
-                "job_id": job_id,
-                "ok": False,
-                "profile": profile,
-                "session_id": session_id,
-                "error": error,
-            })
             raise
         except CommandError as exc:
             ok = False
+            output = None
             error = str(exc)[:300]
+        except Exception as exc:
+            ok = False
+            output = None
+            error = trunc(f"Failed to launch or run Hermes: {exc}", 300) or "Failed to run Hermes"
         finally:
             self._jobs.pop(job_id, None)
             self._job_tasks.pop(job_id, None)
-
-        await self._emit({
-            "kind": "hermes.chat.result",
-            "job_id": job_id,
-            "ok": ok,
-            "profile": profile,
-            "session_id": session_id,
-            "output": output if ok else None,
-            "error": error,
-        })
-        await self._publish_snapshot(bypass_cache=True)
+            await self._emit({
+                "kind": "hermes.chat.result",
+                "job_id": job_id,
+                "ok": ok,
+                "profile": profile,
+                "session_id": session_id,
+                "output": output if ok else None,
+                "error": error,
+            })
+            await self._safe_refresh_snapshot(bypass_cache=True)
 
     async def hermes_cancel(self, args: dict[str, Any]) -> dict[str, Any]:
         job_id = validate_safe_id(args.get("job_id"), SAFE_ID_RE)
         if not job_id:
             raise CommandError("Invalid job_id")
         task = self._job_tasks.get(job_id)
-        if task is None:
+        if task is None or task.done():
             raise CommandError("Job not found or already finished")
         task.cancel()
         return {"job_id": job_id, "status": "cancelling"}
