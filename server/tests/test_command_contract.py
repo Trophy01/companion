@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from agents import Agents
 from audio import Audio
 from base import CommandError
 from media import Media
@@ -18,14 +19,14 @@ from wallpaper import Wallpaper
 class CommandContractTests(unittest.TestCase):
     def test_every_shipped_view_command_is_registered_by_a_module(self):
         root = pathlib.Path(__file__).resolve().parents[2]
-        command_pattern = re.compile(r"runCommand\(context,\s*'([^']+)'")
+        command_pattern = re.compile(r"(?:runCommand\(\s*context,\s*|_call\()'([^']+)'")
         called = {
             command
             for source in (root / "app" / "lib").rglob("*.dart")
             for command in command_pattern.findall(source.read_text())
         }
 
-        modules = (Media, Audio, Stats, Notifications, Wallpaper)
+        modules = (Media, Audio, Stats, Notifications, Wallpaper, Agents)
         registered = {
             command
             for module in modules
