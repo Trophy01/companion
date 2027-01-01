@@ -4,7 +4,8 @@ Update this file in the same commit as the work it describes.
 
 ## Works (checked)
 
-- Cloud toolchain builds a release APK. Only the blank Flutter template has been built so far.
+- A release APK was previously built for the blank Flutter template only; this app slice
+  has no verified APK.
 - Capturing desktop notifications with `busctl --user monitor`.
 - Reading media, volume, sensors and the wallpaper path on the PC by hand.
 
@@ -72,9 +73,10 @@ Update this file in the same commit as the work it describes.
 - Repaired the screen draft's duplicate Flutter/material imports, duplicate pairing type,
   `runCommand` argument mismatch, malformed `BoxDecoration`, bad palette access, invalid
   numeric/list typing, and other reported compile issues.
-- Python compilation passes. Flutter formatting, full `flutter analyze`, and APK build
-  remain unverified: both local Dart/Flutter commands below returned `unionfs failed`.
-  The cloud toolchain and Hermes laptop session are not connected to this workspace.
+- Python compilation passes. Flutter formatting and full `flutter analyze` remain
+  unverified: the local commands returned `unionfs failed` with launcher exit status 0.
+  The one release build attempt is recorded below; it did not produce an APK. The cloud
+  toolchain and Hermes laptop session are not connected to this workspace.
 - No APK has been produced or transferred from this workspace.
 
 ## Tablet integration milestone (2027-01-01)
@@ -96,9 +98,15 @@ Update this file in the same commit as the work it describes.
     `unionfs failed` (launcher exit status 0); formatter check could not be verified.
   - From `app/`, `flutter analyze --no-pub` — printed `unionfs failed` (launcher exit
     status 0); analysis could not be verified.
-- Still unverified: cloud formatting/analyzer and APK build, hub startup and live
-  commands on the Arch PC, pairing and network behavior on the physical tablet. No APK
-  was built, no device was installed, and no persistent service was started.
+  - From `app/`, the single release build attempt,
+    `flutter build apk --release --target-platform android-arm64` — printed
+    `unionfs failed` (launcher exit status 0). Verified that
+    `app/build/app/outputs/flutter-apk/app-release.apk` was absent; build success is
+    not claimed.
+- Still unverified: hub startup and live commands on the Arch PC; home-Wi-Fi
+  pairing/discovery, state updates, media/audio controls, screen-off/resume, Wi-Fi loss,
+  and PC suspend/reconnect on the physical tablet. No service is running or installed,
+  no app has been installed on a device, and no APK is being committed.
 
 ## Not yet run as applications
 
@@ -111,8 +119,8 @@ Update this file in the same commit as the work it describes.
 1. **PC modules:** run the hub in the foreground on the real PC and verify live topic
    publication and every registered command, including media player selection, audio
    controls, notifications, and wallpaper updates.
-2. Run formatting and analysis using the connected cloud toolchain, then render screens with
-   sample data and polish them.
+2. Verify formatting and analysis using the connected cloud toolchain, then render screens
+   with sample data and polish them. Obtain a successful release APK before device testing.
 3. **First install on the tablet.** Test pairing, state and media/audio controls, screen-off
    and resume, Wi-Fi loss, and PC suspend/reconnect.
 4. `app/lib/views/agent_view.dart` is a placeholder; the real one is step 7.
@@ -129,4 +137,5 @@ Update this file in the same commit as the work it describes.
 - Wallpaper: `~/.cache/ambxst/wallpapers.json` key `currentWall`; theme: `~/.cache/ambxst/colors.json`.
 - The notification daemon is `axctl`. Watch it, do not replace it.
 - Tablet: 1920x1200, Unisoc T618, Android 14 at most on most units.
-- The PC's own Flutter launcher fails with `unionfs failed`. Build in the cloud instead.
+- The local Flutter launcher has printed `unionfs failed` for formatting, analysis, and
+  the one release-build attempt; none of those results is verified as successful.
