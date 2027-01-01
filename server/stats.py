@@ -1,5 +1,8 @@
 from base import Module, CommandError, sh
-import os, time, re, glob
+import asyncio
+import os
+import time
+import glob
 
 class Stats(Module):
     topic = "stats"
@@ -9,6 +12,8 @@ class Stats(Module):
         self._last_net = {}
         self._last_time = None
         self._last_iface = None
+        self._last_cpu = None
+        self._last_cores = {}
 
     async def run(self):
         while True:
@@ -44,19 +49,22 @@ class Stats(Module):
             with open("/proc/stat") as f:
                 line = f.readline()
             parts = line.split()[1:]
-            user, nice, system, idle, iowait, irq, softirq, steal = (int(x) for x in parts[:8])
-            total = sum(parts[:8])
+            counters = [int(x) for x in parts[:8]]
+            user, nice, system, idle, iowait, irq, softirq, steal = counters
+            total = sum(counters)
             idle_total = idle + iowait
             if self._last_cpu is None:
                 self._last_cpu = (now, total, idle_total)
                 return 0.0
             lt, tt, it = self._last_cpu
+            self._last_cpu = (now, total, idle_total)
             dt = now - lt
-            if dt <= 0: return 0.0
+            if dt <= 0:
+                return 0.0
             dtotal = total - tt
             didle = idle_total - it
-            if dtotal == 0: return 0.0
-            self._last_cpu = (now, total, idle_total)
+            if dtotal <= 0:
+                return 0.0
             return round(100.0 * (1.0 - didle / dtotal), 1)
         except Exception:
             return 0.0
@@ -69,29 +77,27 @@ class Stats(Module):
             for line in lines[1:]:
                 if not line.startswith("cpu"): continue
                 parts = line.split()
-                if len(parts) < 5: continue
+                if len(parts) < 6: continue
                 try:
                     user, nice, system, idle, iowait = (int(x) for x in parts[1:6])
-                    total = sum(parts[1:8])
+                    total = sum(int(x) for x in parts[1:8])
                     idle_t = idle + iowait
-                    if self._last_cores is None:
-                        self._last_cores = {}
                     key = parts[0]
                     if key not in self._last_cores:
                         self._last_cores[key] = (now, total, idle_t)
                         res.append(0.0)
                         continue
                     lt, tt, it = self._last_cores[key]
+                    self._last_cores[key] = (now, total, idle_t)
                     dt = now - lt
                     if dt <= 0:
                         res.append(0.0)
                         continue
                     dtotal = total - tt
                     didle = idle_t - it
-                    if dtotal == 0:
+                    if dtotal <= 0:
                         res.append(0.0)
                         continue
-                    self._last_cores[key] = (now, total, idle_t)
                     res.append(round(100.0 * (1.0 - didle / dtotal), 1))
                 except (ValueError, IndexError):
                     res.append(0.0)
@@ -146,7 +152,7 @@ class Stats(Module):
                 res.append({"mount": m, "total": total, "used": used})
             except Exception:
                 pass
-        return res
+        return res or None
 
     def _read_net(self, now):
         try:
@@ -156,11 +162,11 @@ class Stats(Module):
             min_metric = float('inf')
             for line in lines[1:]:
                 parts = line.split()
-                if len(parts) < 3: continue
+                if len(parts) < 7: continue
                 dest = parts[1]
                 if dest == "00000000":
                     try:
-                        metric = int(parts[5], 16)
+                        metric = int(parts[6])
                         if metric < min_metric:
                             min_metric = metric
                             iface = parts[0]
@@ -168,31 +174,38 @@ class Stats(Module):
                         pass
             if iface is None:
                 return {"iface": None, "down": 0, "up": 0}
-            
+
+            with open("/proc/net/dev") as f:
+                lines = f.readlines()
+            curr = None
+            for line in lines:
+                parts = line.split()
+                if not parts or parts[0].rstrip(":") != iface:
+                    continue
+                if len(parts) < 10:
+                    return {"iface": iface, "down": 0, "up": 0}
+                try:
+                    curr = {"rx": int(parts[1]), "tx": int(parts[9])}
+                except ValueError:
+                    return {"iface": iface, "down": 0, "up": 0}
+                break
+            if curr is None:
+                return {"iface": iface, "down": 0, "up": 0}
+
             if self._last_iface != iface:
                 self._last_net = {}
                 self._last_iface = iface
-            
-            with open("/proc/net/dev") as f:
-                lines = f.readlines()
-            curr = {}
-            for line in lines:
-                if iface in line:
-                    parts = line.split()
-                    if len(parts) >= 10:
-                        curr["rx"] = int(parts[1])
-                        curr["tx"] = int(parts[9])
-            
+
             if self._last_net is None or iface not in self._last_net:
                 self._last_net[iface] = (now, curr)
                 return {"iface": iface, "down": 0, "up": 0}
-            
+
             lt, lc = self._last_net[iface]
+            self._last_net[iface] = (now, curr)
             dt = now - lt
             if dt <= 0:
                 return {"iface": iface, "down": 0, "up": 0}
-            
-            self._last_net[iface] = (now, curr)
+
             drx = max(0, curr["rx"] - lc["rx"])
             dtx = max(0, curr["tx"] - lc["tx"])
             return {"iface": iface, "down": drx / dt, "up": dtx / dt}
@@ -221,10 +234,10 @@ class Stats(Module):
             for h in hwmons:
                 fan_file = os.path.join(h, "fan1_input")
                 if os.path.exists(fan_file):
-                    with open(fwith open(fan_file) as f:
-                                    val = f.read().strip()
-                                    if val:
-                                        return int(val)
+                    with open(fan_file) as f:
+                        val = f.read().strip()
+                        if val:
+                            return int(val)
             apple_fan = "/sys/devices/platform/applesmc.768/fan1_input"
             if os.path.exists(apple_fan):
                 with open(apple_fan) as f:

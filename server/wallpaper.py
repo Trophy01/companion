@@ -13,6 +13,7 @@ class Wallpaper(Module):
         self.path = None
         self._last_wall = None
         self._last_colors = None
+        self._last_wall_metadata = None
         self._last_snap = None
 
     def _sha1(self, path, mtime_ns, size):
@@ -88,21 +89,29 @@ class Wallpaper(Module):
             changed = True
 
         img_path = None
+        wall_metadata = None
         if current_wall:
-            img_path = pathlib.Path(current_wall)
-            if not img_path.exists():
-                img_path = None
+            candidate = pathlib.Path(current_wall)
+            try:
+                stat = candidate.stat()
+            except OSError:
+                pass
+            else:
+                img_path = candidate
+                wall_metadata = (stat.st_mtime_ns, stat.st_size)
 
         if img_path != self.path:
             self.path = img_path
+            changed = True
+        if wall_metadata != self._last_wall_metadata:
+            self._last_wall_metadata = wall_metadata
             changed = True
 
         if not changed:
             return
 
-        if img_path and img_path.exists():
-            stat = img_path.stat()
-            version = self._sha1(str(img_path), stat.st_mtime_ns, stat.st_size)
+        if wall_metadata is not None:
+            version = self._sha1(str(img_path), *wall_metadata)
             name = img_path.name
         else:
             version = None

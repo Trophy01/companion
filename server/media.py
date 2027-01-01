@@ -9,12 +9,14 @@ class Media(Module):
         super().__init__(publish)
         self._players = []
         self._active = None
+        self._selected = None
         self.commands = {
             "media.play_pause": self.play_pause,
             "media.next": self.next,
             "media.previous": self.previous,
             "media.stop": self.stop,
             "media.seek": self.seek,
+            "media.player": self.set_player,
         }
 
     async def _get_players(self):
@@ -32,6 +34,10 @@ class Media(Module):
             name, status, title, artist, album, art_url, length_us, pos_us = parts
             length = _to_float(length_us)
             position = _to_float(pos_us)
+            if length is not None:
+                length /= 1_000_000
+            if position is not None:
+                position /= 1_000_000
             can_seek = length is not None
             players.append({
                 "name": name,
@@ -56,11 +62,22 @@ class Media(Module):
 
     async def _refresh(self):
         players = await self._get_players()
-        active = self._get_active(players)
+        player_names = {player["name"] for player in players}
+        if self._selected not in player_names:
+            self._selected = None
+        active = self._selected if self._selected is not None else self._get_active(players)
         self._players = players
         self._active = active
         snapshot = {"players": players, "active": active}
         await self.publish(snapshot)
+
+    async def set_player(self, args):
+        player = args.get("player")
+        if not isinstance(player, str) or not any(p["name"] == player for p in self._players):
+            raise CommandError(f"Player {player} not found")
+        self._selected = player
+        self._active = player
+        await self.publish({"players": self._players, "active": self._active})
 
     async def _player(self, args):
         player = args.get("player")
@@ -97,15 +114,23 @@ class Media(Module):
         pos = args.get("position")
         if pos is None:
             raise CommandError("Missing position")
+        if isinstance(pos, bool) or not isinstance(pos, (int, float)):
+            raise CommandError("Invalid position")
         try:
             pos = float(pos)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             raise CommandError("Invalid position")
-        if math.isnan(pos) or math.isinf(pos):
+        if not math.isfinite(pos):
             raise CommandError("Position must be finite")
         if pos < 0:
             raise CommandError("Position must be >= 0")
         player = await self._player(args)
+        player_info = next(p for p in self._players if p["name"] == player)
+        if not player_info.get("can_seek", False):
+            raise CommandError("Player cannot seek")
+        length = player_info.get("length")
+        if length is not None and pos > length:
+            raise CommandError("Position exceeds player length")
         await sh("playerctl", "-p", player, "position", str(pos))
         await self._refresh()
 
