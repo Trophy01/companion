@@ -174,25 +174,32 @@ class Stats(Module):
                         pass
             if iface is None:
                 return {"iface": None, "down": 0, "up": 0}
-            
+
+            with open("/proc/net/dev") as f:
+                lines = f.readlines()
+            curr = None
+            for line in lines:
+                parts = line.split()
+                if not parts or parts[0].rstrip(":") != iface:
+                    continue
+                if len(parts) < 10:
+                    return {"iface": iface, "down": 0, "up": 0}
+                try:
+                    curr = {"rx": int(parts[1]), "tx": int(parts[9])}
+                except ValueError:
+                    return {"iface": iface, "down": 0, "up": 0}
+                break
+            if curr is None:
+                return {"iface": iface, "down": 0, "up": 0}
+
             if self._last_iface != iface:
                 self._last_net = {}
                 self._last_iface = iface
-            
-            with open("/proc/net/dev") as f:
-                lines = f.readlines()
-            curr = {}
-            for line in lines:
-                if iface in line:
-                    parts = line.split()
-                    if len(parts) >= 10:
-                        curr["rx"] = int(parts[1])
-                        curr["tx"] = int(parts[9])
-            
+
             if self._last_net is None or iface not in self._last_net:
                 self._last_net[iface] = (now, curr)
                 return {"iface": iface, "down": 0, "up": 0}
-            
+
             lt, lc = self._last_net[iface]
             self._last_net[iface] = (now, curr)
             dt = now - lt

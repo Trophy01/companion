@@ -90,6 +90,92 @@ class StatsTests(unittest.TestCase):
                 self.assertIsInstance(value, (int, float))
                 self.assertGreaterEqual(value, 0)
 
+    def test_network_interface_name_does_not_match_a_prefix_device(self):
+        route_text = (
+            "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+            "eth 00000000 0100000A 0003 0 0 1 00000000 0 0 0\n"
+        )
+        counters = {"eth0": (100, 50)}
+
+        def fake_open(path, *_args, **_kwargs):
+            if path == "/proc/net/route":
+                return io.StringIO(route_text)
+            if path == "/proc/net/dev":
+                rx, tx = counters["eth0"]
+                return io.StringIO(
+                    "Inter-| Receive | Transmit\n"
+                    " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                    f" eth0: {rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0\n"
+                )
+            raise AssertionError(f"unexpected file: {path}")
+
+        with patch("builtins.open", side_effect=fake_open), patch(
+            "stats.time.monotonic", side_effect=[10.0, 11.0]
+        ) as monotonic:
+            self.assertEqual(
+                self.stats._read_net(monotonic()),
+                {"iface": "eth", "down": 0, "up": 0},
+            )
+            counters["eth0"] = (200, 150)
+            self.assertEqual(
+                self.stats._read_net(monotonic()),
+                {"iface": "eth", "down": 0, "up": 0},
+            )
+
+    def test_missing_network_counters_keep_the_last_valid_baseline(self):
+        route_text = (
+            "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+            "eth0 00000000 0100000A 0003 0 0 1 00000000 0 0 0\n"
+        )
+        dev_text = {
+            "value": (
+                "Inter-| Receive | Transmit\n"
+                " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                " eth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n"
+            )
+        }
+
+        def fake_open(path, *_args, **_kwargs):
+            if path == "/proc/net/route":
+                return io.StringIO(route_text)
+            if path == "/proc/net/dev":
+                return io.StringIO(dev_text["value"])
+            raise AssertionError(f"unexpected file: {path}")
+
+        with patch("builtins.open", side_effect=fake_open), patch(
+            "stats.time.monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]
+        ) as monotonic:
+            self.assertEqual(
+                self.stats._read_net(monotonic()),
+                {"iface": "eth0", "down": 0, "up": 0},
+            )
+            dev_text["value"] = (
+                "Inter-| Receive | Transmit\n"
+                " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                " eth1: 500 0 0 0 0 0 0 0 600 0 0 0 0 0 0 0\n"
+            )
+            self.assertEqual(
+                self.stats._read_net(monotonic()),
+                {"iface": "eth0", "down": 0, "up": 0},
+            )
+            dev_text["value"] = (
+                "Inter-| Receive | Transmit\n"
+                " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                " eth0: 120\n"
+            )
+            self.assertEqual(
+                self.stats._read_net(monotonic()),
+                {"iface": "eth0", "down": 0, "up": 0},
+            )
+            dev_text["value"] = (
+                "Inter-| Receive | Transmit\n"
+                " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                " eth0: 160 0 0 0 0 0 0 0 260 0 0 0 0 0 0 0\n"
+            )
+            rates = self.stats._read_net(monotonic())
+            self.assertEqual(rates["iface"], "eth0")
+            self.assertEqual((rates["down"], rates["up"]), (20.0, 20.0))
+
 
 if __name__ == "__main__":
     unittest.main()

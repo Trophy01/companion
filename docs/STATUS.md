@@ -14,14 +14,17 @@ Update this file in the same commit as the work it describes.
 
 - Fixed the `stats.py` syntax error that prevented the hub from importing stats,
   imported `asyncio` for the polling loop, and repaired CPU/core counter arithmetic,
-  default-route metric parsing, and fan-file reading. Unavailable disks remain `None`;
-  optional sensors continue to return `None`.
+  default-route metric parsing, and fan-file reading. Network counters now match exact
+  device names; absent or incomplete counters return zero rates without replacing the
+  last valid baseline. Unavailable disks remain `None`; optional sensors continue to
+  return `None`.
 - Added regression tests proving the five implemented modules load while the
   intentionally absent `system` and `agents` modules are skipped, plus focused CPU,
-  per-core, and network-rate sampling tests.
+  per-core, and network-rate sampling tests, including prefix collisions and missing
+  network counters.
 - Verified:
-  - `cd server && python3 -m unittest tests.test_hub tests.test_stats -v` — 5 tests
-    passed; the expected missing-module warnings for `system` and `agents` were logged.
+  - `cd server && python3 -m unittest discover -v` — all 7 server tests passed; the
+    expected missing-module warnings for `system` and `agents` were logged.
   - `cd server && python3 -m compileall -q .` — passed.
 - Not yet verified on the real PC: running the hub, live topic publication and commands,
   and actual hardware sensor/network readings. No service was installed or left running,
