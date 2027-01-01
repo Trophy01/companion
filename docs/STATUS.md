@@ -68,6 +68,21 @@ Update this file in the same commit as the work it describes.
   - `python3 -m compileall -q .` — passed.
 - Real-PC integration remains unrun. No service was left running, and no APK was built.
 
+## Media time-unit follow-up (2027-01-01)
+
+- MPRIS `mpris:length` and `position` arrive in microseconds; media snapshots now
+  convert both to seconds, which is the app protocol unit. `media.seek` continues to
+  pass seconds directly to `playerctl`, and length checks compare seconds to seconds.
+- Regression coverage uses MPRIS values of 120,000,000 µs and 30,000,000 µs, asserting
+  120/30-second snapshots, a 30-second playerctl seek, and a seconds-based length bound.
+- Verified from `server/`:
+  - `python3 -m unittest discover -s tests -v` — all 23 tests passed; the expected
+    missing-module warnings for `system` and `agents` were logged.
+  - `python3 -m compileall -q .` — passed.
+- Build/device limitations: the Flutter app has not been rebuilt or installed, media
+  seeking has not been verified on a tablet or against live PC MPRIS, and no service was
+  started or left running. No APK was built.
+
 ## Current handoff (2027-01-01)
 
 - Repaired the screen draft's duplicate Flutter/material imports, duplicate pairing type,

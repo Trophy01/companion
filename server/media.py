@@ -34,6 +34,10 @@ class Media(Module):
             name, status, title, artist, album, art_url, length_us, pos_us = parts
             length = _to_float(length_us)
             position = _to_float(pos_us)
+            if length is not None:
+                length /= 1_000_000
+            if position is not None:
+                position /= 1_000_000
             can_seek = length is not None
             players.append({
                 "name": name,

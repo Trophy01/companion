@@ -37,6 +37,37 @@ class CommandContractTests(unittest.TestCase):
 
 
 class MediaCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mpris_metadata_and_seek_use_seconds(self):
+        async def publish(*_args):
+            return None
+
+        raw_metadata = (
+            "spotify\x1fPlaying\x1fTitle\x1fArtist\x1fAlbum\x1f"
+            "\x1f120000000\x1f30000000"
+        )
+        commands = []
+
+        async def fake_sh(*argv, **_kwargs):
+            if argv[:3] == ("playerctl", "-a", "metadata"):
+                return raw_metadata
+            commands.append(argv)
+            return ""
+
+        media = Media(publish)
+        with patch("media.sh", side_effect=fake_sh):
+            players = await media._get_players()
+            media._players = players
+            media._active = "spotify"
+            await media.seek({"position": 30, "player": "spotify"})
+            with self.assertRaises(CommandError):
+                await media.seek({"position": 120.1, "player": "spotify"})
+
+        self.assertEqual((players[0]["length"], players[0]["position"]), (120, 30))
+        self.assertIn(
+            ("playerctl", "-p", "spotify", "position", "30.0"),
+            commands,
+        )
+
     async def test_fallback_tracks_playing_player_when_no_player_was_selected(self):
         async def publish(*_args):
             return None
