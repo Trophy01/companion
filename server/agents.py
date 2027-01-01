@@ -36,6 +36,23 @@ KANBAN_STATUSES = {"triage", "todo", "ready", "running", "review", "blocked", "s
 AGENT_IDS = ("hermes", "codex", "copilot", "claude", "antigravity")
 
 
+def _valid_hermes_pending_control(control: Any) -> bool:
+    if not isinstance(control, dict):
+        return False
+    prompt_id = validate_safe_id(control.get("prompt_id"), SAFE_ID_RE)
+    generation = control.get("execution_generation")
+    return (
+        bool(prompt_id)
+        and control.get("prompt_id") == prompt_id
+        and type(generation) is int
+        and generation > 0
+    )
+
+
+def _hermes_pending_controls(controls: Any) -> list[dict[str, Any]]:
+    return [control for control in controls if _valid_hermes_pending_control(control)] if isinstance(controls, list) else []
+
+
 class Agents(Module):
     topic = "agents"
 
@@ -151,7 +168,7 @@ class Agents(Module):
                 "session_id": j.get("session_id"),
                 "prompt_preview": j.get("prompt_preview"),
                 "run_id": j.get("run_id"),
-                "pending_controls": j.get("pending_controls", []),
+                "pending_controls": _hermes_pending_controls(j.get("pending_controls")),
             }
             for jid, j in sorted(self._jobs.items(), key=lambda kv: kv[1]["started_at"], reverse=True)
         ]
@@ -442,8 +459,9 @@ class Agents(Module):
                     session_id = status.get("session_id") or session_id
                     self._jobs[job_id]["session_id"] = session_id
                     pending = status.get("pending_controls")
-                    if isinstance(pending, list):
-                        self._jobs[job_id]["pending_controls"] = pending
+                    controls = _hermes_pending_controls(pending)
+                    if controls != self._jobs[job_id].get("pending_controls", []):
+                        self._jobs[job_id]["pending_controls"] = controls
                         await self._safe_refresh_snapshot(bypass_cache=False)
                     state = status.get("status")
                     if state in {"completed", "failed", "cancelled", "interrupted"}:
@@ -508,8 +526,13 @@ class Agents(Module):
         job = self._jobs.get(job_id)
         if not job or not job.get("run_id"):
             raise CommandError("Chat job is not active")
-        controls = job.get("pending_controls", [])
-        if not any(isinstance(c, dict) and c.get("prompt_id") == request_id and c.get("execution_generation") == generation for c in controls):
+        controls = _hermes_pending_controls(job.get("pending_controls"))
+        if not any(
+            _valid_hermes_pending_control(control)
+            and control.get("prompt_id") == request_id
+            and control.get("execution_generation") == generation
+            for control in controls
+        ):
             raise CommandError("Approval request is stale or no longer pending")
         await self._hermes_api.call("POST", f"/v1/runs/{job['run_id']}/approval", {
             "request_id": request_id,

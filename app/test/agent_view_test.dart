@@ -307,6 +307,81 @@ void main() {
     expect(find.text('All green'), findsOneWidget);
   });
 
+  testWidgets('Hermes approval controls require a valid pending identity', (tester) async {
+    final topic = ValueNotifier<Json>(
+      _sampleSnapshot(pendingJobs: [
+        {
+          'kind': 'hermes.chat',
+          'job_id': 'job-approve',
+          'prompt_preview': 'Approve safe operation',
+          'pending_controls': [
+            {
+              'description': 'Do the operation?',
+              'prompt_id': '',
+              'execution_generation': true,
+            },
+            {
+              'description': 'Unsafe approval identity',
+              'prompt_id': 'approval id',
+              'execution_generation': 3,
+            },
+          ],
+        },
+      ]),
+    );
+    final events = StreamController<Json>.broadcast();
+    final calls = <(String, Json)>[];
+    addTearDown(topic.dispose);
+    addTearDown(events.close);
+
+    await _pumpView(
+      tester,
+      topic: topic,
+      events: events,
+      send: (name, args) async {
+        calls.add((name, args));
+        return {'ok': true};
+      },
+    );
+
+    await tester.tap(find.text('Chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Do the operation?'), findsNothing);
+    expect(find.text('Unsafe approval identity'), findsNothing);
+    expect(find.text('Approve once'), findsNothing);
+    expect(find.text('Deny'), findsNothing);
+
+    topic.value = _sampleSnapshot(pendingJobs: [
+      {
+        'kind': 'hermes.chat',
+        'job_id': 'job-approve',
+        'prompt_preview': 'Approve safe operation',
+        'pending_controls': [
+          {
+            'description': 'Do the operation?',
+            'prompt_id': 'approval-1',
+            'execution_generation': 4,
+          },
+        ],
+      },
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Do the operation?'), findsOneWidget);
+    await tester.tap(find.text('Approve once'));
+    await tester.pump();
+    expect(calls, [
+      (
+        'agents.hermes.approval',
+        {
+          'job_id': 'job-approve',
+          'request_id': 'approval-1',
+          'execution_generation': 4,
+          'choice': 'once',
+        },
+      ),
+    ]);
+  });
+
   testWidgets('non-hermes agent hides chat and ops tabs; ops actions confirm', (tester) async {
     final topic = ValueNotifier<Json>(_sampleSnapshot());
     final events = StreamController<Json>.broadcast();

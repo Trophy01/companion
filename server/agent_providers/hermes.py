@@ -45,8 +45,9 @@ class ApiClient:
 
     @staticmethod
     def configured(home: Path | None = None) -> tuple["ApiClient | None", str | None]:
+        hermes_home = home or default_home()
         values: dict[str, str] = {}
-        env_path = (home or default_home()) / ".env"
+        env_path = hermes_home / ".env"
         try:
             for line in env_path.read_text().splitlines():
                 key, sep, value = line.partition("=")
@@ -62,6 +63,23 @@ class ApiClient:
             return None, "Hermes tablet chat is disabled: the PC Hermes API server and API_SERVER_KEY are not configured."
         if len(key) < 16 or key.lower() in {"change-me", "change-me-local-dev", "secret", "test", "password"}:
             return None, "Hermes tablet chat is disabled: API_SERVER_KEY is missing or too weak."
+        config_path = hermes_home / "config.yaml"
+        if config_path.exists():
+            try:
+                import yaml
+
+                config = yaml.safe_load(config_path.read_text()) or {}
+                platform_config = config.get("platforms", {}).get("api_server", {})
+                extra = platform_config.get("extra", {})
+                if isinstance(extra, dict) and "host" in extra:
+                    host = extra["host"]
+                if isinstance(extra, dict) and extra.get("port") is not None:
+                    try:
+                        port = str(int(extra["port"]))
+                    except (TypeError, ValueError, OverflowError):
+                        port = "8642"
+            except Exception:
+                return None, "Hermes tablet chat is disabled: the effective Hermes API bind address could not be verified."
         if host not in {"127.0.0.1", "localhost", "::1"}:
             return None, "Hermes tablet chat is disabled: the Hermes API server must be bound to this PC only."
         if not port.isdigit() or not 1 <= int(port) <= 65535:
@@ -90,8 +108,10 @@ class ApiClient:
         auth = capabilities.get("auth", {}) if isinstance(capabilities, dict) else {}
         exact_endpoints = (
             isinstance(endpoints, dict)
+            and endpoints.get("runs") == {"method": "POST", "path": "/v1/runs"}
             and endpoints.get("run_status") == {"method": "GET", "path": "/v1/runs/{run_id}"}
             and endpoints.get("run_approval") == {"method": "POST", "path": "/v1/runs/{run_id}/approval"}
+            and endpoints.get("run_stop") == {"method": "POST", "path": "/v1/runs/{run_id}/stop"}
         )
         approved = (
             isinstance(auth, dict)
@@ -100,6 +120,7 @@ class ApiClient:
             and exact_endpoints
             and features.get("run_submission") is True
             and features.get("run_status") is True
+            and features.get("run_stop") is True
             and features.get("approval_events") is True
             and features.get("run_approval_response") is True
         )

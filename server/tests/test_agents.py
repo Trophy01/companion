@@ -472,6 +472,108 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(hermes.ApiUnavailable, "explicit tool approvals"):
             await client.ensure_safe()
 
+    async def test_api_server_config_host_overrides_env_and_remote_bind_is_rejected(self):
+        hermes_home = self.base / "configured-hermes"
+        hermes_home.mkdir()
+        (hermes_home / ".env").write_text("API_SERVER_ENABLED=true\nAPI_SERVER_KEY=local-test-key-123456\n")
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    extra:\n"
+            "      host: 0.0.0.0\n"
+        )
+        with patch.dict(os.environ, {
+            "API_SERVER_ENABLED": "true",
+            "API_SERVER_KEY": "local-test-key-123456",
+            "API_SERVER_HOST": "127.0.0.1",
+        }, clear=False):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(client)
+        self.assertIn("bound to this PC only", reason)
+
+    async def test_api_server_config_port_overrides_env_for_client_url(self):
+        hermes_home = self.base / "configured-port-hermes"
+        hermes_home.mkdir()
+        (hermes_home / ".env").write_text("API_SERVER_ENABLED=true\nAPI_SERVER_KEY=local-test-key-123456\n")
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    extra:\n"
+            "      host: 127.0.0.1\n"
+            "      port: 9555\n"
+        )
+        with patch.dict(os.environ, {
+            "API_SERVER_ENABLED": "true",
+            "API_SERVER_KEY": "local-test-key-123456",
+            "API_SERVER_HOST": "0.0.0.0",
+            "API_SERVER_PORT": "8642",
+        }, clear=False):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://127.0.0.1:9555")
+
+    async def test_api_capabilities_require_submission_and_stop_contracts(self):
+        capabilities = {
+            "auth": {"type": "bearer", "required": True},
+            "features": {
+                "run_submission": True,
+                "run_status": True,
+                "run_stop": True,
+                "run_approval_response": True,
+                "approval_events": True,
+            },
+            "endpoints": {
+                "runs": {"method": "POST", "path": "/v1/runs"},
+                "run_status": {"method": "GET", "path": "/v1/runs/{run_id}"},
+                "run_approval": {"method": "POST", "path": "/v1/runs/{run_id}/approval"},
+                "run_stop": {"method": "POST", "path": "/v1/runs/{run_id}/stop"},
+            },
+        }
+
+        def fake_request(method, path, body=None):
+            self.assertEqual((method, path), ("GET", "/v1/capabilities"))
+            return capabilities
+
+        client = hermes.ApiClient("http://127.0.0.1:8642", "1234567890abcdef", request=fake_request)
+        await client.ensure_safe()
+        for endpoint, value in (
+            ("runs", {"method": "POST", "path": "/v1/other"}),
+            ("run_stop", {"method": "POST", "path": "/v1/runs/{run_id}/cancel"}),
+        ):
+            with self.subTest(endpoint=endpoint):
+                original = capabilities["endpoints"][endpoint]
+                capabilities["endpoints"][endpoint] = value
+                with self.assertRaisesRegex(hermes.ApiUnavailable, "explicit tool approvals"):
+                    await client.ensure_safe()
+                capabilities["endpoints"][endpoint] = original
+
+    async def test_invalid_pending_controls_are_not_in_snapshot_or_forwarded(self):
+        self.mod._jobs["job-controls"] = {
+            "kind": "hermes.chat",
+            "status": "running",
+            "started_at": time.time(),
+            "pending_controls": [
+                {"description": "missing identity", "prompt_id": "", "execution_generation": 1},
+                {"description": "unsafe identity", "prompt_id": "approval id", "execution_generation": 3},
+                {"description": "invalid generation", "prompt_id": "approval1", "execution_generation": True},
+                {"description": "valid identity", "prompt_id": "approval2", "execution_generation": 2},
+            ],
+        }
+        controls = self.mod._collect_all()["pending_jobs"][0]["pending_controls"]
+        self.assertEqual(controls, [
+            {"description": "valid identity", "prompt_id": "approval2", "execution_generation": 2},
+        ])
+        self.mod._jobs["job-controls"]["run_id"] = "run-1"
+        before = len(self.mod._hermes_api.calls)
+        with self.assertRaisesRegex(CommandError, "stale"):
+            await self.mod.hermes_approval({
+                "job_id": "job-controls",
+                "request_id": "approval1",
+                "execution_generation": 1,
+                "choice": "once",
+            })
+        self.assertEqual(len(self.mod._hermes_api.calls), before)
+
     async def test_no_safe_api_approval_fallback_invokes_cli(self):
         class UnverifiedApi(_FakeHermesApi):
             async def ensure_safe(self):

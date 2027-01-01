@@ -1080,6 +1080,55 @@ class _AgentViewState extends State<AgentView> {
                           Text(entry.prompt,
                               style: TextStyle(
                                   color: p.text, fontSize: 13, fontWeight: FontWeight.w600)),
+                          for (final job in pendingJobs.where(
+                            (job) => job['job_id'] == entry.jobId,
+                          ))
+                            for (final control in _asList(
+                              job['pending_controls'],
+                            ).where(_validHermesApprovalControl)) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                _asString(control['description']) ??
+                                    'Hermes is waiting for approval',
+                                style: TextStyle(
+                                  color: p.warn,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              Wrap(
+                                spacing: 8,
+                                children: [
+                                  for (final (choice, label) in [
+                                    ('once', 'Approve once'),
+                                    ('deny', 'Deny'),
+                                  ])
+                                    Tap(
+                                      label: label,
+                                      onTap: () => _call(
+                                        'agents.hermes.approval',
+                                        {
+                                          'job_id': entry.jobId,
+                                          'request_id':
+                                              control['prompt_id'] as String,
+                                          'execution_generation':
+                                              control['execution_generation']
+                                                  as int,
+                                          'choice': choice,
+                                        },
+                                      ),
+                                      child: Text(
+                                        label,
+                                        style: TextStyle(
+                                          color: choice == 'deny'
+                                              ? p.bad
+                                              : p.good,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
                           if (entry.output != null && entry.output!.isNotEmpty) ...[
                             const SizedBox(height: 6),
                             Text(entry.output!, style: TextStyle(color: p.text, fontSize: 13)),
@@ -1338,6 +1387,16 @@ class _PauseHermesDialogState extends State<_PauseHermesDialog> {
 }
 
 Json _asMap(Object? v) => v is Map ? v.cast<String, dynamic>() : const {};
+
+bool _validHermesApprovalControl(Json control) =>
+    control['prompt_id'] is String &&
+    _safeHermesApprovalPromptId.hasMatch(control['prompt_id'] as String) &&
+    control['execution_generation'] is int &&
+    (control['execution_generation'] as int) > 0;
+
+final _safeHermesApprovalPromptId = RegExp(
+  r'^[A-Za-z0-9][A-Za-z0-9._:@/=-]{0,127}$',
+);
 
 List<Json> _asList(Object? v) =>
     v is List ? [for (final item in v) if (item is Map) item.cast<String, dynamic>()] : const [];
