@@ -27,16 +27,24 @@ class Notifications(Module):
         }
 
     async def run(self):
-        self.items = await self._load_history()
-        await self._publish()
+        self.process = None
         try:
-            self.process = await asyncio.create_subprocess_exec(
-                "busctl", "--user", "--json=short", "monitor",
-                "--match", "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                limit=8 * 1024 * 1024
-            )
+            try:
+                self.process = await asyncio.create_subprocess_exec(
+                    "busctl", "--user", "--json=short", "monitor",
+                    "--match", "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    limit=8 * 1024 * 1024
+                )
+            except OSError:
+                log.warning("could not start notification monitor; will retry after publishing history")
+
+            self.items = await self._load_history()
+            await self._publish()
+            if self.process is None:
+                raise CommandError("Bus monitor could not be started")
+
             while True:
                 line = await self.process.stdout.readline()
                 if not line:

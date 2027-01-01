@@ -1,3 +1,4 @@
+import asyncio
 import json
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -8,10 +9,18 @@ from notifications import Notifications
 
 class _FakeStream:
     def __init__(self, lines=()):
-        self.lines = iter(lines)
+        self.lines = list(lines)
+        self.index = 0
 
     async def readline(self):
-        return next(self.lines, b"")
+        if self.index == len(self.lines):
+            return b""
+        line = self.lines[self.index]
+        self.index += 1
+        return line
+
+    def feed(self, line):
+        self.lines.append(line)
 
 
 class _FakeProcess:
@@ -37,6 +46,59 @@ def _history_entry(index):
 
 
 class NotificationHistoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_monitor_starts_before_history_and_publishes_buffered_event(self):
+        history = [_history_entry(1)]
+        message = {
+            "member": "Notify",
+            "payload": ["live-app", 0, "", "live-title", "live-body", [], {}, -1],
+        }
+        process = _FakeProcess()
+        order = []
+        published = []
+
+        async def publish(topic, snapshot):
+            published.append((topic, snapshot))
+
+        async def load_history(*args):
+            self.assertIn("monitor-started", order)
+            order.append("history-started")
+            process.stdout.feed(json.dumps(message).encode() + b"\n")
+            await asyncio.sleep(0)
+            return json.dumps(history)
+
+        async def start_monitor(*args, **kwargs):
+            order.append("monitor-started")
+            return process
+
+        notifications = Notifications(publish)
+        with patch("notifications.sh", new=AsyncMock(side_effect=load_history)), \
+             patch("notifications.asyncio.create_subprocess_exec",
+                   new=AsyncMock(side_effect=start_monitor)):
+            with self.assertRaises(CommandError):
+                await notifications.run()
+
+        self.assertEqual(order, ["monitor-started", "history-started"])
+        self.assertEqual(published[0][1]["items"][0]["title"], "title-1")
+        self.assertEqual(published[-1][1]["items"][0]["title"], "live-title")
+
+    async def test_monitor_spawn_failure_still_publishes_history(self):
+        published = []
+
+        async def publish(topic, snapshot):
+            published.append((topic, snapshot))
+
+        notifications = Notifications(publish)
+        with patch("notifications.sh", new=AsyncMock(
+                return_value=json.dumps([_history_entry(1)]))), \
+             patch("notifications.asyncio.create_subprocess_exec",
+                   new=AsyncMock(side_effect=PermissionError("private details"))), \
+             self.assertLogs("notifications", level="WARNING") as logs:
+            with self.assertRaises(CommandError):
+                await notifications.run()
+
+        self.assertEqual(published[0][1]["items"][0]["title"], "title-1")
+        self.assertNotIn("private details", "\n".join(logs.output))
+
     async def test_initial_snapshot_contains_latest_50_entries_newest_first(self):
         history = [_history_entry(index) for index in range(63)]
         process = _FakeProcess()
