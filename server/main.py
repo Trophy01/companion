@@ -236,7 +236,7 @@ class Hub:
         return web.json_response({"token": self.tokens.create(name), "host": socket.gethostname()})
 
     async def ws(self, request):
-        ws = web.WebSocketResponse(heartbeat=10, max_msg_size=1024 * 1024)
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1024 * 1024)
         await ws.prepare(request)
         client = Client(ws)
         client.send({"type": "hello", "host": socket.gethostname(), "version": 1,

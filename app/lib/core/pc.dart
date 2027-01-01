@@ -9,8 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 enum PcStatus { loading, unpaired, connecting, online }
 
 class PcException implements Exception {
-  PcException(this.message);
+  PcException(this.message, {this.isConnectionFailure = false});
   final String message;
+  final bool isConnectionFailure;
   @override
   String toString() => message;
 }
@@ -53,6 +54,8 @@ class Pc extends ChangeNotifier {
   final _events = StreamController<(String, Json)>.broadcast();
 
   bool get online => status == PcStatus.online;
+  final ValueNotifier<bool> _onlineListenable = ValueNotifier(false);
+  ValueListenable<bool> get onlineListenable => _onlineListenable;
   Stream<Json> events(String topic) =>
       _events.stream.where((e) => e.$1 == topic).map((e) => e.$2);
   ValueNotifier<Json> topic(String name) =>
@@ -79,6 +82,7 @@ class Pc extends ChangeNotifier {
   void _set(PcStatus value) {
     if (status == value) return;
     status = value;
+    _onlineListenable.value = online;
     notifyListeners();
   }
 
@@ -141,8 +145,8 @@ class Pc extends ChangeNotifier {
       return;
     }
     _ws = ws;
-    // Finds a suspended laptop or lost Wi-Fi within about ten seconds.
-    ws.pingInterval = const Duration(seconds: 5);
+    // Checks for a suspended laptop or lost Wi-Fi about every 30 seconds.
+    ws.pingInterval = const Duration(seconds: 30);
     ws.listen(
       (data) {
         if (gen == _generation && data is String) _receive(data);
@@ -185,7 +189,11 @@ class Pc extends ChangeNotifier {
     _ws = null;
     if (ws != null) unawaited(ws.close().catchError((_) {}));
     for (final c in _pending.values) {
-      if (!c.isCompleted) c.completeError(PcException('Lost connection to $host'));
+      if (!c.isCompleted) {
+        c.completeError(
+          PcException('Lost connection to $host', isConnectionFailure: true),
+        );
+      }
     }
     _pending.clear();
   }
@@ -201,8 +209,7 @@ class Pc extends ChangeNotifier {
       case 'hello':
         _attempt = 0;
         host = msg['host'] as String? ?? host;
-        status = PcStatus.online;
-        notifyListeners();
+        _set(PcStatus.online);
       case 'state':
         topic(msg['topic'] as String).value = (msg['data'] as Map).cast<String, dynamic>();
       case 'event':
@@ -219,7 +226,9 @@ class Pc extends ChangeNotifier {
   Future<dynamic> send(String name, [Json args = const {}]) {
     final ws = _ws;
     if (ws == null || !online) {
-      return Future.error(PcException('$host is not connected'));
+      return Future.error(
+        PcException('$host is not connected', isConnectionFailure: true),
+      );
     }
     final id = '${++_nextId}';
     final done = Completer<dynamic>();

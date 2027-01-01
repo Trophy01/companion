@@ -6,6 +6,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'core/look.dart';
 import 'core/pc.dart';
+import 'ui/connection_notice.dart';
 import 'ui/kit.dart';
 import 'views/agent_view.dart';
 import 'views/main_view.dart';
@@ -87,8 +88,10 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
                     colorScheme: ColorScheme.fromSeed(
                         seedColor: palette.accent, brightness: Brightness.dark),
                     scaffoldBackgroundColor: Colors.black,
-                    snackBarTheme:
-                        const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+                    snackBarTheme: const SnackBarThemeData(
+                      behavior: SnackBarBehavior.floating,
+                      backgroundColor: Color(0xFF202329),
+                    ),
                   ),
                   home: Shell(pages: _pages),
                 ),
@@ -110,13 +113,21 @@ class Shell extends StatelessWidget {
           const _Wallpaper(),
           ListenableBuilder(
             listenable: Pc.instance,
-            builder: (context, _) => AnimatedSwitcher(
-              duration: const Duration(milliseconds: 500),
-              child: switch (Pc.instance.status) {
-                PcStatus.loading => const SizedBox.expand(),
-                PcStatus.unpaired => const PairingView(),
-                _ => _Home(key: const ValueKey('home'), pages: pages),
-              },
+            builder: (context, _) => Stack(
+              fit: StackFit.expand,
+              children: [
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 500),
+                  child: switch (Pc.instance.status) {
+                    PcStatus.loading => const SizedBox.expand(),
+                    PcStatus.unpaired => const PairingView(),
+                    _ => _Home(key: const ValueKey('home'), pages: pages),
+                  },
+                ),
+                if (Pc.instance.status == PcStatus.connecting ||
+                    Pc.instance.status == PcStatus.online)
+                  ConnectionNotice(online: Pc.instance.onlineListenable),
+              ],
             ),
           ),
         ]),
@@ -309,12 +320,11 @@ class _LinkBadge extends StatelessWidget {
                     shape: BoxShape.circle, color: on ? p.good : p.warn),
               ),
               const SizedBox(width: 10),
-              Text(
-                on
-                    ? Pc.instance.host
-                    : '${Pc.instance.host} is asleep or offline. Reconnecting…',
-                style: TextStyle(color: p.dim, fontSize: 16),
-              ),
+              if (on)
+                Text(
+                  Pc.instance.host,
+                  style: TextStyle(color: p.dim, fontSize: 16),
+                ),
             ]),
           );
         },
