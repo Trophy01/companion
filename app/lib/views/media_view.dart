@@ -105,7 +105,14 @@ class MediaView extends StatelessWidget {
                       children: [
                         Text('Output', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                         const SizedBox(height: 8),
-                        VolumeSlider(value: volume, onChanged: (v) => runCommand(context, 'audio.set_volume', args: {'volume': v})),
+                        VolumeSlider(
+                          value: volume,
+                          onChanged: (v) => sendVolumeCommand(
+                            context,
+                            'audio.set_volume',
+                            {'volume': v},
+                          ),
+                        ),
                         const SizedBox(height: 16),
                         Expanded(
                           child: ListView(
@@ -163,7 +170,15 @@ class MediaView extends StatelessWidget {
                                         ),
                                         const SizedBox(width: 8),
                                         Expanded(
-                                          child: VolumeSlider(value: vol, onChanged: (v) => runCommand(context, 'audio.set_app_volume', args: {'id': id, 'volume': v})),
+                                          child: VolumeSlider(
+                                            key: ValueKey('app-volume-${id ?? name}'),
+                                            value: vol,
+                                            onChanged: (v) => sendVolumeCommand(
+                                              context,
+                                              'audio.set_app_volume',
+                                              {'id': id, 'volume': v},
+                                            ),
+                                          ),
                                         ),
                                       ],
                                     ),

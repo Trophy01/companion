@@ -4,7 +4,25 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 import '../core/look.dart';
 import '../core/pc.dart';
+import '../core/volume_command_queue.dart';
 import '../ui/kit.dart';
+
+Future<void> sendVolumeCommand(
+  BuildContext context,
+  String command,
+  Json args,
+) async {
+  try {
+    await Pc.instance.send(command, args);
+  } on PcException catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+    }
+    rethrow;
+  }
+}
 
 class AlbumArt extends StatefulWidget {
   final String? url;
@@ -146,7 +164,14 @@ class MediaBar extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: kGap),
-              VolumeSlider(value: volume, onChanged: (v) => runCommand(context, 'audio.set_volume', args: {'volume': v})),
+              VolumeSlider(
+                value: volume,
+                onChanged: (v) => sendVolumeCommand(
+                  context,
+                  'audio.set_volume',
+                  {'volume': v},
+                ),
+              ),
               const SizedBox(width: kGap),
               _OutputSelector(outputs: outputs, defaultOutput: defaultOutput),
             ],
@@ -250,7 +275,7 @@ class _OutputSelector extends StatelessWidget {
 
 class VolumeSlider extends StatefulWidget {
   final int value;
-  final ValueChanged<int> onChanged;
+  final Future<void> Function(int) onChanged;
 
   const VolumeSlider({super.key, required this.value, required this.onChanged});
 
@@ -260,20 +285,26 @@ class VolumeSlider extends StatefulWidget {
 
 class _VolumeSliderState extends State<VolumeSlider> {
   double _localValue = 0.0;
-  Timer? _debounceTimer;
   Timer? _releaseHoldTimer;
+  late final VolumeCommandQueue _queue;
+  bool _isDragging = false;
 
   @override
   void initState() {
     super.initState();
     _localValue = widget.value.toDouble();
+    _queue = VolumeCommandQueue(
+      send: (value) => widget.onChanged(value),
+      isOnline: () => Pc.instance.online,
+    );
+    Pc.instance.addListener(_onConnectionChanged);
   }
 
   @override
   void didUpdateWidget(covariant VolumeSlider oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.value != oldWidget.value) {
-      if (_releaseHoldTimer == null) {
+      if (!_isDragging && _releaseHoldTimer == null) {
         _localValue = widget.value.toDouble();
       }
     }
@@ -281,27 +312,29 @@ class _VolumeSliderState extends State<VolumeSlider> {
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
+    Pc.instance.removeListener(_onConnectionChanged);
+    _queue.dispose();
     _releaseHoldTimer?.cancel();
     super.dispose();
   }
 
+  void _onConnectionChanged() => _queue.connectionChanged();
+
   void _onChanged(double value) {
-    _localValue = value;
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(const Duration(milliseconds: 60), () {
-      if (mounted) {
-        widget.onChanged(_localValue.round());
-      }
-    });
+    setState(() => _localValue = value);
+    _queue.update(value.round());
   }
 
-  void _onRelease() {
-    _debounceTimer?.cancel();
-    _debounceTimer = null;
+  void _onRelease(double value) {
+    _isDragging = false;
+    _queue.release(value.round());
+    _releaseHoldTimer?.cancel();
     _releaseHoldTimer = Timer(const Duration(milliseconds: 400), () {
       if (mounted) {
-        _localValue = widget.value.toDouble();
+        _releaseHoldTimer = null;
+        if (Pc.instance.online) {
+          _localValue = widget.value.toDouble();
+        }
         setState(() {});
       }
     });
@@ -320,8 +353,9 @@ class _VolumeSliderState extends State<VolumeSlider> {
               min: 0,
               max: 100,
               activeColor: p.accent,
+              onChangeStart: (_) => _isDragging = true,
               onChanged: _onChanged,
-              onChangeEnd: (_) => _onRelease(),
+              onChangeEnd: _onRelease,
             ),
           ),
           Text('${_localValue.round()}%', style: const TextStyle(fontSize: 14)),
