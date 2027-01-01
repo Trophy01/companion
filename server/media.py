@@ -121,6 +121,12 @@ class Media(Module):
         if pos < 0:
             raise CommandError("Position must be >= 0")
         player = await self._player(args)
+        player_info = next(p for p in self._players if p["name"] == player)
+        if not player_info.get("can_seek", False):
+            raise CommandError("Player cannot seek")
+        length = player_info.get("length")
+        if length is not None and pos > length:
+            raise CommandError("Position exceeds player length")
         await sh("playerctl", "-p", player, "position", str(pos))
         await self._refresh()
 

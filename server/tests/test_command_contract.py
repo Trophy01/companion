@@ -108,6 +108,40 @@ class MediaCommandTests(unittest.IsolatedAsyncioTestCase):
                         await media.seek({"position": position, "player": "known"})
         self.assertEqual(commands, [])
 
+    async def test_seek_rejects_positions_beyond_player_length(self):
+        async def publish(*_args):
+            return None
+
+        media = Media(publish)
+        media._players = [{"name": "known", "length": 30.0, "can_seek": True}]
+        commands = []
+
+        async def fake_sh(*argv, **_kwargs):
+            commands.append(argv)
+            return ""
+
+        with patch("media.sh", side_effect=fake_sh):
+            with self.assertRaises(CommandError):
+                await media.seek({"position": 30.1, "player": "known"})
+        self.assertEqual(commands, [])
+
+    async def test_seek_rejects_players_that_cannot_seek(self):
+        async def publish(*_args):
+            return None
+
+        media = Media(publish)
+        media._players = [{"name": "known", "length": None, "can_seek": False}]
+        commands = []
+
+        async def fake_sh(*argv, **_kwargs):
+            commands.append(argv)
+            return ""
+
+        with patch("media.sh", side_effect=fake_sh):
+            with self.assertRaises(CommandError):
+                await media.seek({"position": 0, "player": "known"})
+        self.assertEqual(commands, [])
+
 
 class AudioCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_volume_must_be_an_integer_between_zero_and_one_hundred(self):
@@ -194,6 +228,36 @@ class NotificationsCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(published[0], ("notifications", {"items": [], "unread": 0}))
         self.assertEqual(len(published[1][1]["items"]), 1)
         self.assertEqual(published[1][1]["items"][0]["urgency"], 1)
+
+    async def test_malformed_payload_fields_use_safe_string_defaults(self):
+        malformed_message = {"member": "Notify", "payload": {"not": "a list"}}
+        extra_fields_message = {
+            "member": "Notify",
+            "payload": ["App", 0, "", "Title", "Body", [], {}, -1, "extra"],
+        }
+        missing_fields_message = {
+            "member": "Notify",
+            "payload": [None, 0, "", None, 42, [], {}, -1],
+        }
+        process = _FakeProcess([
+            json.dumps(malformed_message).encode() + b"\n",
+            json.dumps(extra_fields_message).encode() + b"\n",
+            json.dumps(missing_fields_message).encode() + b"\n",
+        ])
+        published = []
+
+        async def publish(topic, data):
+            published.append((topic, data))
+
+        notifications = Notifications(publish)
+        with patch("notifications.asyncio.create_subprocess_exec",
+                   new=AsyncMock(return_value=process)):
+            with self.assertRaises(CommandError):
+                await notifications.run()
+
+        self.assertEqual(len(published), 2)
+        item = published[-1][1]["items"][0]
+        self.assertEqual((item["app"], item["title"], item["body"]), ("Unknown", "", ""))
 
     async def test_cancellation_is_not_replaced_by_monitor_shutdown_error(self):
         process = _FakeProcess([])

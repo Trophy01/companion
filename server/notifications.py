@@ -42,9 +42,12 @@ class Notifications(Module):
                 if msg.get("member") != "Notify":
                     continue
                 payload = msg.get("payload", {})
-                if not isinstance(payload, list) or len(payload) < 8:
+                if not isinstance(payload, list) or len(payload) != 8:
                     continue
                 app_name, _, _, summary, body, _, hints, _ = payload
+                app_name = app_name if isinstance(app_name, str) and app_name else "Unknown"
+                summary = summary if isinstance(summary, str) else ""
+                body = body if isinstance(body, str) else ""
                 if not isinstance(hints, dict):
                     hints = {}
                 if self._hint_data(hints, "transient", False) is True:
