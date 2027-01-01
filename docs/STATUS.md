@@ -68,6 +68,28 @@ Update this file in the same commit as the work it describes.
   - `python3 -m compileall -q .` — passed.
 - Real-PC integration remains unrun. No service was left running, and no APK was built.
 
+## Notification history startup follow-up (2027-01-01)
+
+- History entries with missing or malformed urgency now remain visible with the safe
+  default urgency `1`.
+- Startup reconciliation matches buffered D-Bus messages against the loaded 50-item
+  history snapshot using normalized app/title/body and `busctl`'s realtime timestamp
+  (microseconds) against `axctl` history time (milliseconds), within 1 ms. Matches are
+  consumed one-for-one. Messages without usable realtime metadata are retained.
+- The source formats have no shared stable notification ID. If the two timestamp
+  capture points differ by more than 1 ms, an overlap may remain duplicated; identical
+  notifications indistinguishable at this timestamp precision cannot be resolved
+  perfectly. The conservative fallback is to keep live messages rather than drop them.
+- Verified from `server/`:
+  - `python3 -m unittest discover -s tests -p test_notifications_history.py -v` — all
+    9 notification-history tests passed.
+  - `python3 -m unittest discover -s tests -p test_command_contract.py -v` — all 16
+    command-contract tests passed.
+  - `python3 -m unittest discover -s tests -v` — all 34 server tests passed; expected
+    warnings for missing `system` and `agents` modules were logged.
+- No Flutter or APK work was performed. Real-PC notification monitoring remains
+  unverified.
+
 ## Media time-unit follow-up (2027-01-01)
 
 - MPRIS `mpris:length` and `position` arrive in microseconds; media snapshots now

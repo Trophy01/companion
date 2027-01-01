@@ -10,6 +10,8 @@ import copy
 
 log = logging.getLogger(__name__)
 
+HISTORY_TIMESTAMP_TOLERANCE_MS = 1
+
 
 class Notifications(Module):
     topic = "notifications"
@@ -20,6 +22,7 @@ class Notifications(Module):
         self.next_id = 1
         self.last_read_time = 0.0
         self.process = None
+        self._history_overlap_candidates = []
         self.commands = {
             "notifications.dismiss": self.notifications_dismiss,
             "notifications.clear": self.notifications_clear,
@@ -70,14 +73,12 @@ class Notifications(Module):
                 urgency = self._hint_data(hints, "urgency", 1)
                 if type(urgency) is not int or urgency not in (0, 1, 2):
                     urgency = 1
+                # busctl exposes message realtime in microseconds; axctl history
+                # timestamps have millisecond precision.
+                realtime = msg.get("realtime")
+                if self._consume_history_overlap(app_name, summary, body, realtime):
+                    continue
                 now = time.time()
-                if self.items:
-                    newest = self.items[0]
-                    if (app_name == newest.get("app") and
-                        summary == newest.get("title") and
-                        body == newest.get("body") and
-                        (now - newest.get("time", 0)) < 1.0):
-                        continue
                 item = {
                     "id": self.next_id,
                     "app": app_name,
@@ -102,6 +103,7 @@ class Notifications(Module):
         raise CommandError("Bus monitor ended unexpectedly")
 
     async def _load_history(self):
+        self._history_overlap_candidates = []
         try:
             output = await sh("axctl", "notification", "list")
             entries = json.loads(output)
@@ -118,6 +120,7 @@ class Notifications(Module):
 
         normalized = []
         malformed = False
+        malformed_urgency = False
         for entry in entries:
             if not isinstance(entry, dict):
                 malformed = True
@@ -125,17 +128,18 @@ class Notifications(Module):
             app_name = entry.get("appName")
             title = entry.get("summary")
             body = entry.get("body")
-            urgency = entry.get("urgency")
+            urgency = entry.get("urgency", 1)
             timestamp = entry.get("time")
             if (not isinstance(app_name, str) or
                 not isinstance(title, str) or
                 not isinstance(body, str) or
-                isinstance(urgency, bool) or not isinstance(urgency, int) or
-                urgency not in (0, 1, 2) or
                 isinstance(timestamp, bool) or
                 not isinstance(timestamp, (int, float))):
                 malformed = True
                 continue
+            if type(urgency) is not int or urgency not in (0, 1, 2):
+                urgency = 1
+                malformed_urgency = True
             try:
                 unix_time = timestamp / 1000
             except OverflowError:
@@ -150,16 +154,47 @@ class Notifications(Module):
                 "body": self._clean_body(body),
                 "urgency": urgency,
                 "time": unix_time,
+                "_timestamp_ms": timestamp,
             })
 
         if malformed:
             log.warning("notification history contained malformed entries; skipped them")
+        if malformed_urgency:
+            log.warning("notification history contained malformed urgency; normalized to default")
 
         newest = sorted(normalized, key=lambda item: item["time"], reverse=True)[:50]
         for item in newest:
             item["id"] = self.next_id
             self.next_id += 1
+            self._history_overlap_candidates.append((
+                item["app"],
+                item["title"],
+                item["body"],
+                item.pop("_timestamp_ms"),
+            ))
         return newest
+
+    def _consume_history_overlap(self, app_name, summary, body, realtime_us):
+        if type(realtime_us) is not int:
+            return False
+
+        realtime_ms = realtime_us / 1000
+        match = None
+        closest_delta = HISTORY_TIMESTAMP_TOLERANCE_MS + 1
+        for index, (candidate_app, candidate_title, candidate_body, timestamp_ms) in enumerate(
+                self._history_overlap_candidates):
+            delta = abs(realtime_ms - timestamp_ms)
+            if ((candidate_app, candidate_title, candidate_body) ==
+                    (app_name, summary, body) and delta <= HISTORY_TIMESTAMP_TOLERANCE_MS and
+                    delta < closest_delta):
+                match = index
+                closest_delta = delta
+
+        if match is None:
+            return False
+
+        self._history_overlap_candidates.pop(match)
+        return True
 
     @staticmethod
     def _hint_data(hints, name, default):

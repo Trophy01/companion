@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from base import CommandError
@@ -129,6 +130,77 @@ class NotificationHistoryTests(unittest.IsolatedAsyncioTestCase):
             set(initial[0]),
             {"id", "app", "title", "body", "urgency", "time"},
         )
+
+    async def test_history_defaults_missing_and_malformed_urgency(self):
+        history = [_history_entry(index) for index in range(3)]
+        for entry in history:
+            entry.pop("urgency")
+        history[1]["urgency"] = False
+        history[2]["urgency"] = "high"
+        published = []
+
+        async def publish(topic, snapshot):
+            published.append((topic, snapshot))
+
+        notifications = Notifications(publish)
+        with patch("notifications.sh", new=AsyncMock(return_value=json.dumps(history))), \
+             patch("notifications.asyncio.create_subprocess_exec",
+                   new=AsyncMock(return_value=_FakeProcess())), \
+             self.assertLogs("notifications", level="WARNING") as logs:
+            with self.assertRaises(CommandError):
+                await notifications.run()
+
+        items = published[0][1]["items"]
+        self.assertEqual(len(items), 3)
+        self.assertEqual([item["urgency"] for item in items], [1, 1, 1])
+        self.assertTrue(any("normalized to default" in line for line in logs.output))
+
+    async def test_buffered_event_matching_history_snapshot_is_not_appended_twice(self):
+        timestamp_ms = 1_700_000_000_000
+        history_entry = _history_entry(1)
+        history_entry.update({
+            "appName": "same-app",
+            "summary": "same-title",
+            "body": "same-body",
+            "time": timestamp_ms,
+        })
+
+        def live_message(timestamp_us):
+            return {
+                "member": "Notify",
+                "realtime": timestamp_us,
+                "payload": [
+                    "same-app", 0, "", "same-title", "same-body", [], {}, -1,
+                ],
+            }
+
+        process = _FakeProcess([
+            json.dumps(live_message(timestamp_ms * 1000)).encode() + b"\n",
+            json.dumps(live_message(timestamp_ms * 1000 + 250_000)).encode() + b"\n",
+        ])
+        published = []
+
+        async def publish(topic, snapshot):
+            published.append((topic, snapshot))
+
+        notifications = Notifications(publish)
+        clock = iter([1_800_000_000, 1_900_000_000])
+        with patch("notifications.sh", new=AsyncMock(
+                return_value=json.dumps([history_entry]))), \
+             patch("notifications.asyncio.create_subprocess_exec",
+                   new=AsyncMock(return_value=process)), \
+             patch("notifications.time", SimpleNamespace(
+                 time=lambda: next(clock))):
+            with self.assertRaises(CommandError):
+                await notifications.run()
+
+        items = published[-1][1]["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(
+            [(item["app"], item["title"], item["body"]) for item in items],
+            [("same-app", "same-title", "same-body")] * 2,
+        )
+        self.assertEqual([item["time"] for item in items], [1_800_000_000, timestamp_ms / 1000])
 
     async def test_live_event_appends_to_history_with_unique_ids_and_cap(self):
         history = [_history_entry(index) for index in range(50)]
