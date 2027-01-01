@@ -30,10 +30,9 @@ class HubLoadTests(unittest.TestCase):
 
         self.assertEqual(
             set(hub.modules),
-            {"media", "audio", "stats", "notifications", "wallpaper"},
+            {"media", "audio", "stats", "notifications", "wallpaper", "agents"},
         )
         self.assertNotIn("system", hub.modules)
-        self.assertNotIn("agents", hub.modules)
 
 
 class HubHeartbeatTests(unittest.IsolatedAsyncioTestCase):

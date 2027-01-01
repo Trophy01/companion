@@ -178,6 +178,36 @@ Update this file in the same commit as the work it describes.
   and PC suspend/reconnect on the physical tablet. No service is running or installed,
   no app has been installed on a device, and no APK is being committed.
 
+## Agents backend milestone (2027-01-01, branch `feature/agents-backend`)
+
+- Added `server/agents.py` (topic `"agents"`) and stdlib-only read-only adapters in
+  `server/agent_providers/` for **Hermes** (deep collector + CLI controls), **Codex**,
+  **Copilot CLI**, **Claude Code**, and **Antigravity** (IDE + CLI).
+- No UI files (`app/`) were modified. The backend is on branch `feature/agents-backend`
+  and has not been merged or pushed to `main`.
+- **What is collected (read-only SQLite `mode=ro` + JSON/JSONL tail + `/proc` liveness,
+  no secrets read):**
+  - **Hermes (`~/.hermes` + `profiles/*`):** gateway state/PID/RSS/OOM/version,
+    per-platform connection and `needs_attention` errors, child processes from
+    `spawn-ledger.json`, `ESTOP` pause sentinel/reason, multi-profile sessions/tokens/
+    estimated cost/model usage, recent tool calls, cron jobs & executions, kanban task
+    counts/tasks, and non-archived projects.
+  - **Codex (`~/.codex`):** version, daemon PID liveness, threads, token totals,
+    model breakdown, turn status counts, active goals, queue count, recent items.
+  - **Copilot (`~/.copilot`):** sessions, live `inuse.<pid>` lock checks,
+    `open-sessions-state.json` working flag, turns, checkpoints, usage events
+    (tokens/duration/TTFT/model breakdown), and recent `events.jsonl` tail.
+  - **Claude Code (`~/.claude`):** version, live `sessions/*.json` PIDs, recent
+    project session metadata, titles, token usage, model breakdown, and activity.
+  - **Antigravity (`~/.gemini/antigravity` + `antigravity-cli`):** IDE/CLI
+    conversations, recent transcripts, model/tokens, tool-call counts, active status.
+- **Registered commands:** `agents.refresh`, `agents.messages`, `agents.hermes.pause`,
+  `agents.hermes.resume`, `agents.hermes.usage`, `agents.hermes.chat`,
+  `agents.hermes.cancel`, `agents.hermes.cron`, `agents.hermes.kanban_list`.
+- **Not yet tested live:** mutating Hermes CLI commands (`pause`, `resume`, `chat`,
+  `cron` actions) were verified via mocked unit tests only; `app/lib/views/agent_view.dart`
+  remains a placeholder until UI work begins.
+
 ## Not yet run as applications
 
 - `server/main.py`, `server/base.py`
