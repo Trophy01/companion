@@ -158,7 +158,10 @@ Future<void> runCommand(
   try {
     await (send ?? Pc.instance.send)(name, args);
   } on PcException catch (e) {
-    if (e.isConnectionFailure) return;
+    if (e.isConnectionFailure) {
+      Pc.instance.reportConnectionTrouble();
+      return;
+    }
     messenger
       ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(e.message)));

@@ -15,7 +15,9 @@ Future<void> sendVolumeCommand(
   try {
     await Pc.instance.send(command, args);
   } on PcException catch (error) {
-    if (context.mounted && !error.isConnectionFailure) {
+    if (error.isConnectionFailure) {
+      Pc.instance.reportConnectionTrouble();
+    } else if (context.mounted) {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(SnackBar(content: Text(error.message)));

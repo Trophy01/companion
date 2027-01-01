@@ -3,9 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 class ConnectionNotice extends StatefulWidget {
-  const ConnectionNotice({super.key, required this.online});
+  const ConnectionNotice({
+    super.key,
+    required this.online,
+    required this.trouble,
+  });
 
   final ValueListenable<bool> online;
+  final ValueListenable<int> trouble;
 
   @override
   State<ConnectionNotice> createState() => _ConnectionNoticeState();
@@ -13,29 +18,42 @@ class ConnectionNotice extends StatefulWidget {
 
 class _ConnectionNoticeState extends State<ConnectionNotice> {
   static const _persistentAfter = Duration(seconds: 2);
+  static const _transientDuration = Duration(seconds: 2);
   static const _fadeDuration = Duration(milliseconds: 500);
 
   Timer? _persistentTimer;
   Timer? _hideTimer;
   late bool _visible;
   bool _persistent = false;
+  bool _transientTrouble = false;
 
   @override
   void initState() {
     super.initState();
     _visible = !widget.online.value;
     widget.online.addListener(_connectionChanged);
+    widget.trouble.addListener(_troubleChanged);
     if (_visible) _schedulePersistentLabel();
   }
 
   @override
   void didUpdateWidget(covariant ConnectionNotice oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.online == widget.online) return;
-    oldWidget.online.removeListener(_connectionChanged);
-    widget.online.addListener(_connectionChanged);
+    if (oldWidget.online == widget.online &&
+        oldWidget.trouble == widget.trouble) {
+      return;
+    }
+    if (oldWidget.online != widget.online) {
+      oldWidget.online.removeListener(_connectionChanged);
+      widget.online.addListener(_connectionChanged);
+    }
+    if (oldWidget.trouble != widget.trouble) {
+      oldWidget.trouble.removeListener(_troubleChanged);
+      widget.trouble.addListener(_troubleChanged);
+    }
     _visible = !widget.online.value;
     _persistent = false;
+    _transientTrouble = false;
     _persistentTimer?.cancel();
     _hideTimer?.cancel();
     if (_visible) _schedulePersistentLabel();
@@ -48,14 +66,38 @@ class _ConnectionNoticeState extends State<ConnectionNotice> {
       setState(() {
         _visible = true;
         _persistent = false;
+        _transientTrouble = false;
       });
       _schedulePersistentLabel();
     } else {
-      setState(() => _persistent = false);
+      setState(() {
+        _persistent = false;
+        _transientTrouble = false;
+      });
       _hideTimer = Timer(_fadeDuration, () {
         if (mounted) setState(() => _visible = false);
       });
     }
+  }
+
+  void _troubleChanged() {
+    if (!widget.online.value) return;
+    _persistentTimer?.cancel();
+    _hideTimer?.cancel();
+    setState(() {
+      _visible = true;
+      _persistent = false;
+      _transientTrouble = true;
+    });
+    _hideTimer = Timer(_transientDuration, () {
+      if (!mounted) return;
+      setState(() => _transientTrouble = false);
+      _hideTimer = Timer(_fadeDuration, () {
+        if (mounted && widget.online.value) {
+          setState(() => _visible = false);
+        }
+      });
+    });
   }
 
   void _schedulePersistentLabel() {
@@ -69,6 +111,7 @@ class _ConnectionNoticeState extends State<ConnectionNotice> {
   @override
   void dispose() {
     widget.online.removeListener(_connectionChanged);
+    widget.trouble.removeListener(_troubleChanged);
     _persistentTimer?.cancel();
     _hideTimer?.cancel();
     super.dispose();
@@ -76,7 +119,7 @@ class _ConnectionNoticeState extends State<ConnectionNotice> {
 
   @override
   Widget build(BuildContext context) {
-    final show = _visible && !widget.online.value;
+    final show = _visible && (!widget.online.value || _transientTrouble);
     return SafeArea(
       child: Align(
         alignment: Alignment.topCenter,

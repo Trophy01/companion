@@ -10,6 +10,10 @@ enum PcStatus { loading, unpaired, connecting, online }
 
 class PcException implements Exception {
   PcException(this.message, {this.isConnectionFailure = false});
+
+  factory PcException.acknowledgementTimeout(String host) =>
+      PcException('$host did not respond', isConnectionFailure: true);
+
   final String message;
   final bool isConnectionFailure;
   @override
@@ -56,6 +60,11 @@ class Pc extends ChangeNotifier {
   bool get online => status == PcStatus.online;
   final ValueNotifier<bool> _onlineListenable = ValueNotifier(false);
   ValueListenable<bool> get onlineListenable => _onlineListenable;
+  final ValueNotifier<int> _connectionTroubles = ValueNotifier(0);
+  ValueListenable<int> get connectionTroubles => _connectionTroubles;
+
+  void reportConnectionTrouble() => _connectionTroubles.value++;
+
   Stream<Json> events(String topic) =>
       _events.stream.where((e) => e.$1 == topic).map((e) => e.$2);
   ValueNotifier<Json> topic(String name) =>
@@ -236,7 +245,7 @@ class Pc extends ChangeNotifier {
     ws.add(jsonEncode({'type': 'cmd', 'id': id, 'name': name, 'args': args}));
     return done.future.timeout(const Duration(seconds: 25), onTimeout: () {
       _pending.remove(id);
-      throw PcException('$host did not respond');
+      throw PcException.acknowledgementTimeout(host);
     });
   }
 

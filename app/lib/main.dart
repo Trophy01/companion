@@ -126,7 +126,10 @@ class Shell extends StatelessWidget {
                 ),
                 if (Pc.instance.status == PcStatus.connecting ||
                     Pc.instance.status == PcStatus.online)
-                  ConnectionNotice(online: Pc.instance.onlineListenable),
+                  ConnectionNotice(
+                    online: Pc.instance.onlineListenable,
+                    trouble: Pc.instance.connectionTroubles,
+                  ),
               ],
             ),
           ),
