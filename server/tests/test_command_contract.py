@@ -259,6 +259,24 @@ class NotificationsCommandTests(unittest.IsolatedAsyncioTestCase):
         item = published[-1][1]["items"][0]
         self.assertEqual((item["app"], item["title"], item["body"]), ("Unknown", "", ""))
 
+    async def test_non_object_monitor_messages_are_ignored(self):
+        process = _FakeProcess([
+            json.dumps(value).encode() + b"\n"
+            for value in ([], "message", 7, 3.5, None)
+        ])
+        published = []
+
+        async def publish(topic, data):
+            published.append((topic, data))
+
+        notifications = Notifications(publish)
+        with patch("notifications.asyncio.create_subprocess_exec",
+                   new=AsyncMock(return_value=process)):
+            with self.assertRaises(CommandError):
+                await notifications.run()
+
+        self.assertEqual(published, [("notifications", {"items": [], "unread": 0})])
+
     async def test_cancellation_is_not_replaced_by_monitor_shutdown_error(self):
         process = _FakeProcess([])
         process.stdout = _BlockingStream()

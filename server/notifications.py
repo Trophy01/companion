@@ -39,7 +39,7 @@ class Notifications(Module):
                     msg = json.loads(line.decode("utf-8"))
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                if msg.get("member") != "Notify":
+                if not isinstance(msg, dict) or msg.get("member") != "Notify":
                     continue
                 payload = msg.get("payload", {})
                 if not isinstance(payload, list) or len(payload) != 8:

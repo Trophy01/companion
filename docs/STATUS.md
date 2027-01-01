@@ -58,9 +58,10 @@ Update this file in the same commit as the work it describes.
 - Media seek now rejects positions past the selected player's known length and rejects
   players that do not support seeking, in addition to its existing numeric checks.
 - Notification parsing now substitutes safe strings for malformed app/title/body fields
-  (empty body) and skips payloads with invalid container types or field counts.
+  (empty body), skips payloads with invalid container types or field counts, and ignores
+  valid JSON monitor messages that are not objects.
 - Verified from `server/`:
-  - `python3 -m unittest discover -s tests -v` — all 21 tests passed; the expected
+  - `python3 -m unittest discover -s tests -v` — all 22 tests passed; the expected
     missing-module warnings for `system` and `agents` were logged.
   - `python3 -m compileall -q .` — passed.
 - Real-PC integration remains unrun. No service was left running, and no APK was built.
