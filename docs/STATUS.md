@@ -10,19 +10,35 @@ Update this file in the same commit as the work it describes.
 
 - App core passes `flutter analyze` (compiles; not yet run on a device).
 
-## Current handoff (2026-12-31)
+## Server foundation milestone (2027-01-01)
+
+- Fixed the `stats.py` syntax error that prevented the hub from importing stats,
+  imported `asyncio` for the polling loop, and repaired CPU/core counter arithmetic,
+  default-route metric parsing, and fan-file reading. Unavailable disks remain `None`;
+  optional sensors continue to return `None`.
+- Added regression tests proving the five implemented modules load while the
+  intentionally absent `system` and `agents` modules are skipped, plus focused CPU,
+  per-core, and network-rate sampling tests.
+- Verified:
+  - `cd server && python3 -m unittest tests.test_hub tests.test_stats -v` — 5 tests
+    passed; the expected missing-module warnings for `system` and `agents` were logged.
+  - `cd server && python3 -m compileall -q .` — passed.
+- Not yet verified on the real PC: running the hub, live topic publication and commands,
+  and actual hardware sensor/network readings. No service was installed or left running,
+  and no APK was built.
+
+## Current handoff (2027-01-01)
 
 - Repaired the screen draft's duplicate Flutter/material imports, duplicate pairing type,
   `runCommand` argument mismatch, malformed `BoxDecoration`, bad palette access, invalid
-  numeric/list typing, and other reported compile issues. The stats fan-reading block was
-  also corrected.
+  numeric/list typing, and other reported compile issues.
 - Python compilation passes and Dart's formatter can parse the app sources. Full
   `flutter analyze` and APK build remain unverified: this workspace's Flutter launcher
   reports `unionfs failed`, and the read-only SDK cannot update its engine cache. The
   cloud toolchain and Hermes laptop session are not connected to this workspace.
 - No APK has been produced or transferred from this workspace.
 
-## Written, never run
+## Not yet run as applications
 
 - `server/main.py`, `server/base.py`
 - `app/lib/core/pc.dart`, `app/lib/core/look.dart`, `app/lib/ui/kit.dart`
