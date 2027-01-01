@@ -298,6 +298,7 @@ class _VolumeSliderState extends State<VolumeSlider> {
   late final VolumeCommandQueue _queue;
   bool _isDragging = false;
   bool _needsRemoteReconciliation = false;
+  bool _discardInterruptedDrag = false;
 
   @override
   void initState() {
@@ -335,32 +336,45 @@ class _VolumeSliderState extends State<VolumeSlider> {
   void _onConnectionChanged() {
     if (!Pc.instance.online && _isDragging) {
       _needsRemoteReconciliation = true;
+      _discardInterruptedDrag = true;
     }
     _queue.connectionChanged();
   }
 
   void _onChangeStart(double _) {
     _isDragging = true;
+    if (_needsRemoteReconciliation) {
+      _discardInterruptedDrag = true;
+    }
     if (!Pc.instance.online) {
       _needsRemoteReconciliation = true;
     }
   }
 
   void _onChanged(double value) {
-    _needsRemoteReconciliation = !Pc.instance.online;
     setState(() => _localValue = value);
+    if (_discardInterruptedDrag) return;
+    if (!Pc.instance.online) {
+      _needsRemoteReconciliation = true;
+    }
     _queue.update(value.round());
   }
 
   void _onRelease(double value) {
     _isDragging = false;
-    _needsRemoteReconciliation = false;
-    _queue.release(value.round());
+    final discardRelease = _discardInterruptedDrag;
+    _discardInterruptedDrag = false;
+    if (!discardRelease) {
+      _needsRemoteReconciliation = false;
+      _queue.release(value.round());
+    } else if (!_needsRemoteReconciliation) {
+      setState(() => _localValue = widget.value.toDouble());
+    }
     _releaseHoldTimer?.cancel();
     _releaseHoldTimer = Timer(const Duration(milliseconds: 400), () {
       if (mounted) {
         _releaseHoldTimer = null;
-        if (Pc.instance.online) {
+        if (Pc.instance.online && !_needsRemoteReconciliation) {
           _localValue = widget.value.toDouble();
         }
         setState(() {});

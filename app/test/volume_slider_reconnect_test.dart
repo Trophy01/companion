@@ -63,6 +63,99 @@ void main() {
 
       await gesture.up();
       await tester.pump();
+      expect(sent, hasLength(commandsBeforeReconnect));
+
+      final refreshedRect = tester.getRect(slider);
+      final nextGesture = await tester.startGesture(
+        Offset(
+          refreshedRect.left + refreshedRect.width * .25,
+          refreshedRect.center.dy,
+        ),
+      );
+      await nextGesture.moveTo(
+        Offset(
+          refreshedRect.left + refreshedRect.width * .8,
+          refreshedRect.center.dy,
+        ),
+      );
+      await tester.pump();
+      await nextGesture.up();
+      await tester.pump();
+      expect(sent.length, greaterThan(commandsBeforeReconnect));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'release before the post-reconnect topic update is discarded',
+    (tester) async {
+      final pc = Pc.instance;
+      final previousStatus = pc.status;
+      addTearDown(() {
+        pc.status = previousStatus;
+        pc.notifyListeners();
+      });
+      pc.status = PcStatus.online;
+      pc.notifyListeners();
+
+      final sent = <int>[];
+      var topicRevision = Object();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppTheme(
+            palette: const Palette(),
+            child: Scaffold(
+              body: VolumeSlider(
+                value: 30,
+                topicRevision: topicRevision,
+                onChanged: (value) async {
+                  sent.add(value);
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final slider = find.byType(Slider);
+      final rect = tester.getRect(slider);
+      final gesture = await tester.startGesture(
+        Offset(rect.left + rect.width * .25, rect.center.dy),
+      );
+      await gesture.moveTo(Offset(rect.left + rect.width * .8, rect.center.dy));
+      await tester.pump();
+
+      pc.status = PcStatus.connecting;
+      pc.notifyListeners();
+      await tester.pump();
+      pc.status = PcStatus.online;
+      pc.notifyListeners();
+      await tester.pump();
+
+      final sentBeforeRelease = sent.length;
+      await gesture.up();
+      await tester.pump();
+      expect(sent, hasLength(sentBeforeRelease));
+
+      topicRevision = Object();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppTheme(
+            palette: const Palette(),
+            child: Scaffold(
+              body: VolumeSlider(
+                value: 30,
+                topicRevision: topicRevision,
+                onChanged: (value) async {
+                  sent.add(value);
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('30%'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
