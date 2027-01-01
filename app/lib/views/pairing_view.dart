@@ -21,6 +21,7 @@ class _PairingViewState extends State<PairingView> {
   FoundPc? _selected;
   String _code = '';
   bool _processing = false;
+  bool _pairStarted = false;
   Timer? _debounce;
 
   @override
@@ -65,12 +66,14 @@ class _PairingViewState extends State<PairingView> {
       _code = '';
       _error = null;
       _processing = true;
+      _pairStarted = false;
     });
     try {
       await (widget.startPairing ?? Pc.instance.startPairing)(pc);
       if (!mounted) return;
       setState(() {
         _processing = false;
+        _pairStarted = true;
       });
     } catch (e) {
       if (!mounted) return;
@@ -83,7 +86,7 @@ class _PairingViewState extends State<PairingView> {
   }
 
   void _onCodeChanged(String val) {
-    if (_processing) return;
+    if (!_pairStarted || _processing) return;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -97,7 +100,7 @@ class _PairingViewState extends State<PairingView> {
   }
 
   Future<void> _submitCode() async {
-    if (_selected == null || _code.length != 6) return;
+    if (!_pairStarted || _selected == null || _code.length != 6) return;
     if (!mounted) return;
     setState(() {
       _processing = true;
@@ -123,6 +126,7 @@ class _PairingViewState extends State<PairingView> {
       _selected = null;
       _code = '';
       _error = null;
+      _pairStarted = false;
     });
   }
 
@@ -132,6 +136,7 @@ class _PairingViewState extends State<PairingView> {
       _selected = null;
       _code = '';
       _error = null;
+      _pairStarted = false;
     });
     _startSearch();
   }
@@ -271,7 +276,7 @@ class _PairingViewState extends State<PairingView> {
       ),
       const SizedBox(height: 24),
       TextField(
-        enabled: !_processing,
+        enabled: _pairStarted && !_processing,
         autofocus: true,
         keyboardType: const TextInputType.numberWithOptions(signed: false),
         maxLength: 6,

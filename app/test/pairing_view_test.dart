@@ -36,6 +36,7 @@ void main() {
 
     expect(selected, hasLength(1));
     expect(selected.single, same(pc));
+    expect(tester.widget<TextField>(find.byType(TextField)).enabled, isTrue);
     motion.dispose();
   });
 
@@ -70,6 +71,9 @@ void main() {
     await tester.pump();
 
     expect(find.textContaining('Pair start failed'), findsOneWidget);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.enabled, isFalse);
+
     await tester.tap(find.text('Back'));
     await tester.pump();
 
