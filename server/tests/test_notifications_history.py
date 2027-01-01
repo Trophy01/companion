@@ -155,28 +155,46 @@ class NotificationHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["urgency"] for item in items], [1, 1, 1])
         self.assertTrue(any("normalized to default" in line for line in logs.output))
 
-    async def test_buffered_event_matching_history_snapshot_is_not_appended_twice(self):
-        timestamp_ms = 1_700_000_000_000
+    async def test_method_return_id_dedupes_overlap_and_keeps_unmatched_notifications(self):
         history_entry = _history_entry(1)
         history_entry.update({
             "appName": "same-app",
             "summary": "same-title",
             "body": "same-body",
-            "time": timestamp_ms,
+            "id": 42,
         })
 
-        def live_message(timestamp_us):
+        def notify_call(sender, cookie, replaces_id=0):
             return {
+                "type": "method_call",
+                "sender": sender,
+                "destination": "org.freedesktop.Notifications",
+                "cookie": cookie,
                 "member": "Notify",
-                "realtime": timestamp_us,
-                "payload": [
-                    "same-app", 0, "", "same-title", "same-body", [], {}, -1,
-                ],
+                "payload": {
+                    "type": "susssasa{sv}i",
+                    "data": [
+                        "same-app", replaces_id, "", "same-title", "same-body", [], {}, -1,
+                    ],
+                },
+            }
+
+        def notify_return(destination, cookie, notification_id):
+            return {
+                "type": "method_return",
+                "sender": ":1.1",
+                "destination": destination,
+                "reply_cookie": cookie,
+                "payload": {"type": "u", "data": [notification_id]},
             }
 
         process = _FakeProcess([
-            json.dumps(live_message(timestamp_ms * 1000)).encode() + b"\n",
-            json.dumps(live_message(timestamp_ms * 1000 + 250_000)).encode() + b"\n",
+            json.dumps(notify_call(":1.20", 17)).encode() + b"\n",
+            json.dumps(notify_call(":1.21", 17)).encode() + b"\n",
+            json.dumps(notify_call(":1.22", 18, 42)).encode() + b"\n",
+            json.dumps(notify_return(":1.20", 17, 42)).encode() + b"\n",
+            json.dumps(notify_return(":1.21", 17, 99)).encode() + b"\n",
+            json.dumps(notify_return(":1.22", 18, 42)).encode() + b"\n",
         ])
         published = []
 
@@ -184,23 +202,30 @@ class NotificationHistoryTests(unittest.IsolatedAsyncioTestCase):
             published.append((topic, snapshot))
 
         notifications = Notifications(publish)
-        clock = iter([1_800_000_000, 1_900_000_000])
+        clock = iter([1_800_000_000, 1_900_000_000, 2_000_000_000])
+        monitor_command = AsyncMock(return_value=process)
         with patch("notifications.sh", new=AsyncMock(
                 return_value=json.dumps([history_entry]))), \
              patch("notifications.asyncio.create_subprocess_exec",
-                   new=AsyncMock(return_value=process)), \
+                   new=monitor_command), \
              patch("notifications.time", SimpleNamespace(
                  time=lambda: next(clock))):
             with self.assertRaises(CommandError):
                 await notifications.run()
 
+        monitor_args = monitor_command.await_args.args
+        self.assertIn("type='method_return',sender='org.freedesktop.Notifications'", monitor_args)
+        self.assertIn("type='error'", monitor_args)
         items = published[-1][1]["items"]
-        self.assertEqual(len(items), 2)
+        self.assertEqual(len(items), 3)
         self.assertEqual(
             [(item["app"], item["title"], item["body"]) for item in items],
-            [("same-app", "same-title", "same-body")] * 2,
+            [("same-app", "same-title", "same-body")] * 3,
         )
-        self.assertEqual([item["time"] for item in items], [1_800_000_000, timestamp_ms / 1000])
+        self.assertEqual(
+            [item["time"] for item in items],
+            [2_000_000_000, 1_900_000_000, history_entry["time"] / 1000],
+        )
 
     async def test_live_event_appends_to_history_with_unique_ids_and_cap(self):
         history = [_history_entry(index) for index in range(50)]

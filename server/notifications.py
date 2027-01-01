@@ -10,7 +10,7 @@ import copy
 
 log = logging.getLogger(__name__)
 
-HISTORY_TIMESTAMP_TOLERANCE_MS = 1
+MAX_PENDING_NOTIFY_CALLS = 256
 
 
 class Notifications(Module):
@@ -22,7 +22,9 @@ class Notifications(Module):
         self.next_id = 1
         self.last_read_time = 0.0
         self.process = None
-        self._history_overlap_candidates = []
+        self._history_notification_ids = []
+        self._history_id_by_item = {}
+        self._pending_notify_items = {}
         self.commands = {
             "notifications.dismiss": self.notifications_dismiss,
             "notifications.clear": self.notifications_clear,
@@ -31,11 +33,14 @@ class Notifications(Module):
 
     async def run(self):
         self.process = None
+        self._pending_notify_items = {}
         try:
             try:
                 self.process = await asyncio.create_subprocess_exec(
                     "busctl", "--user", "--json=short", "monitor",
                     "--match", "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+                    "--match", "type='method_return',sender='org.freedesktop.Notifications'",
+                    "--match", "type='error'",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
                     limit=8 * 1024 * 1024
@@ -56,9 +61,14 @@ class Notifications(Module):
                     msg = json.loads(line.decode("utf-8"))
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                if not isinstance(msg, dict) or msg.get("member") != "Notify":
+                if not isinstance(msg, dict):
                     continue
-                payload = msg.get("payload", {})
+                if msg.get("type") in ("method_return", "error"):
+                    await self._handle_notify_reply(msg)
+                    continue
+                if msg.get("member") != "Notify":
+                    continue
+                payload = self._payload_data(msg)
                 if not isinstance(payload, list) or len(payload) != 8:
                     continue
                 app_name, _, _, summary, body, _, hints, _ = payload
@@ -73,11 +83,6 @@ class Notifications(Module):
                 urgency = self._hint_data(hints, "urgency", 1)
                 if type(urgency) is not int or urgency not in (0, 1, 2):
                     urgency = 1
-                # busctl exposes message realtime in microseconds; axctl history
-                # timestamps have millisecond precision.
-                realtime = msg.get("realtime")
-                if self._consume_history_overlap(app_name, summary, body, realtime):
-                    continue
                 now = time.time()
                 item = {
                     "id": self.next_id,
@@ -89,8 +94,10 @@ class Notifications(Module):
                 }
                 self.next_id += 1
                 self.items.insert(0, item)
+                self._track_notify_call(msg, payload, item["id"])
                 if len(self.items) > 50:
-                    self.items.pop()
+                    removed = self.items.pop()
+                    self._forget_history_item(removed["id"])
                 await self._publish()
         finally:
             if self.process:
@@ -103,7 +110,8 @@ class Notifications(Module):
         raise CommandError("Bus monitor ended unexpectedly")
 
     async def _load_history(self):
-        self._history_overlap_candidates = []
+        self._history_notification_ids = []
+        self._history_id_by_item = {}
         try:
             output = await sh("axctl", "notification", "list")
             entries = json.loads(output)
@@ -154,7 +162,7 @@ class Notifications(Module):
                 "body": self._clean_body(body),
                 "urgency": urgency,
                 "time": unix_time,
-                "_timestamp_ms": timestamp,
+                "_history_id": entry.get("id"),
             })
 
         if malformed:
@@ -166,35 +174,78 @@ class Notifications(Module):
         for item in newest:
             item["id"] = self.next_id
             self.next_id += 1
-            self._history_overlap_candidates.append((
-                item["app"],
-                item["title"],
-                item["body"],
-                item.pop("_timestamp_ms"),
-            ))
+            history_id = item.pop("_history_id")
+            if self._valid_notification_id(history_id):
+                self._history_notification_ids.append(history_id)
+                self._history_id_by_item[item["id"]] = history_id
         return newest
 
-    def _consume_history_overlap(self, app_name, summary, body, realtime_us):
-        if type(realtime_us) is not int:
-            return False
+    @staticmethod
+    def _valid_notification_id(value):
+        return type(value) is int and 0 <= value <= 0xFFFFFFFF
 
-        realtime_ms = realtime_us / 1000
-        match = None
-        closest_delta = HISTORY_TIMESTAMP_TOLERANCE_MS + 1
-        for index, (candidate_app, candidate_title, candidate_body, timestamp_ms) in enumerate(
-                self._history_overlap_candidates):
-            delta = abs(realtime_ms - timestamp_ms)
-            if ((candidate_app, candidate_title, candidate_body) ==
-                    (app_name, summary, body) and delta <= HISTORY_TIMESTAMP_TOLERANCE_MS and
-                    delta < closest_delta):
-                match = index
-                closest_delta = delta
+    def _track_notify_call(self, msg, payload, item_id):
+        replaces_id = payload[1]
+        sender = msg.get("sender")
+        destination = msg.get("destination")
+        cookie = msg.get("cookie")
+        # A nonzero replaces_id is an update to an existing notification, not
+        # proof that the live event is already represented by history.
+        if (type(replaces_id) is not int or replaces_id != 0 or
+                destination != "org.freedesktop.Notifications" or
+                not isinstance(sender, str) or type(cookie) is not int or
+                len(self._pending_notify_items) >= MAX_PENDING_NOTIFY_CALLS):
+            return
 
-        if match is None:
-            return False
+        self._pending_notify_items[(sender, cookie)] = item_id
 
-        self._history_overlap_candidates.pop(match)
-        return True
+    async def _handle_notify_reply(self, msg):
+        destination = msg.get("destination")
+        reply_cookie = msg.get("reply_cookie")
+        if not isinstance(destination, str) or type(reply_cookie) is not int:
+            return
+
+        # The reply's destination and reply_cookie identify the caller and its
+        # method-call cookie; the uint32 payload is the notification's history ID.
+        item_id = self._pending_notify_items.pop((destination, reply_cookie), None)
+        if item_id is None or msg.get("type") != "method_return":
+            return
+
+        payload = self._payload_data(msg)
+        if (not isinstance(payload, list) or len(payload) != 1 or
+                not self._valid_notification_id(payload[0])):
+            return
+
+        notification_id = payload[0]
+        try:
+            self._history_notification_ids.remove(notification_id)
+        except ValueError:
+            return
+
+        for history_item_id, history_id in list(self._history_id_by_item.items()):
+            if history_id == notification_id:
+                del self._history_id_by_item[history_item_id]
+                break
+
+        remaining = [item for item in self.items if item["id"] != item_id]
+        if len(remaining) != len(self.items):
+            self.items = remaining
+            await self._publish()
+
+    def _forget_history_item(self, item_id):
+        notification_id = self._history_id_by_item.pop(item_id, None)
+        if notification_id is not None:
+            try:
+                self._history_notification_ids.remove(notification_id)
+            except ValueError:
+                pass
+
+    @staticmethod
+    def _payload_data(msg):
+        payload = msg.get("payload")
+        if isinstance(payload, dict):
+            payload = payload.get("data")
+        return payload
 
     @staticmethod
     def _hint_data(hints, name, default):
@@ -221,11 +272,14 @@ class Notifications(Module):
         item_id = args.get("id")
         if isinstance(item_id, bool) or not isinstance(item_id, int):
             raise CommandError("id must be int")
+        self._forget_history_item(item_id)
         self.items = [i for i in self.items if i["id"] != item_id]
         await self._publish()
 
     async def notifications_clear(self, args):
         self.items = []
+        self._history_notification_ids = []
+        self._history_id_by_item = {}
         await self._publish()
 
     async def notifications_mark_read(self, args):

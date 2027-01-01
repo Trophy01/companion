@@ -72,14 +72,17 @@ Update this file in the same commit as the work it describes.
 
 - History entries with missing or malformed urgency now remain visible with the safe
   default urgency `1`.
-- Startup reconciliation matches buffered D-Bus messages against the loaded 50-item
-  history snapshot using normalized app/title/body and `busctl`'s realtime timestamp
-  (microseconds) against `axctl` history time (milliseconds), within 1 ms. Matches are
-  consumed one-for-one. Messages without usable realtime metadata are retained.
-- The source formats have no shared stable notification ID. If the two timestamp
-  capture points differ by more than 1 ms, an overlap may remain duplicated; identical
-  notifications indistinguishable at this timestamp precision cannot be resolved
-  perfectly. The conservative fallback is to keep live messages rather than drop them.
+- `axctl notification list` exposes integer notification IDs. `busctl` JSON includes
+  the call sender/cookie and return destination/reply-cookie; its `payload.data`
+  contains the D-Bus arguments, and Notify returns the notification ID as `u`. The
+  monitor captures those returns and reconciles exact, non-replacing IDs against the
+  initial 50-item history snapshot. Each history ID can match only once; calls with a
+  nonzero `replaces_id` are retained.
+- No content fingerprint or timestamp heuristic is used. If a call/reply or history ID
+  is missing or malformed, the live item is retained and a duplicate may remain. The
+  history contract has no daemon-generation token, so ID reuse across service restarts
+  cannot be ruled out; reconciliation is limited to IDs present in the startup snapshot
+  and is one-for-one.
 - Verified from `server/`:
   - `python3 -m unittest discover -s tests -p test_notifications_history.py -v` — all
     9 notification-history tests passed.
