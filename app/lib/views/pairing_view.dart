@@ -5,7 +5,10 @@ import '../core/pc.dart';
 import '../ui/kit.dart';
 
 class PairingView extends StatefulWidget {
-  const PairingView({super.key});
+  const PairingView({super.key, this.discover, this.startPairing});
+
+  final Future<List<FoundPc>> Function()? discover;
+  final Future<void> Function(FoundPc pc)? startPairing;
 
   @override
   State<PairingView> createState() => _PairingViewState();
@@ -40,7 +43,7 @@ class _PairingViewState extends State<PairingView> {
       _pcs = const [];
     });
     try {
-      final list = await Pc.instance.discover();
+      final list = await (widget.discover ?? Pc.instance.discover)();
       if (!mounted) return;
       setState(() {
         _pcs = list.cast<FoundPc>();
@@ -55,13 +58,28 @@ class _PairingViewState extends State<PairingView> {
     }
   }
 
-  void _onTapPc(FoundPc pc) {
+  Future<void> _onTapPc(FoundPc pc) async {
     if (_processing) return;
     setState(() {
       _selected = pc;
       _code = '';
       _error = null;
+      _processing = true;
     });
+    try {
+      await (widget.startPairing ?? Pc.instance.startPairing)(pc);
+      if (!mounted) return;
+      setState(() {
+        _processing = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e is PcException ? e.message : e.toString();
+      setState(() {
+        _error = msg;
+        _processing = false;
+      });
+    }
   }
 
   void _onCodeChanged(String val) {
@@ -234,7 +252,7 @@ class _PairingViewState extends State<PairingView> {
   List<Widget> _buildStep2(Palette p) {
     return [
       Tap(
-        onTap: _goBack,
+        onTap: _processing ? null : _goBack,
         label: 'Back',
         child: const Row(
           mainAxisSize: MainAxisSize.min,
