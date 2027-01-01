@@ -1,0 +1,487 @@
+import asyncio
+import json
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from agent_providers import antigravity, claude, codex, copilot, hermes, redact_secrets
+from agents import Agents
+from base import CommandError
+
+
+def _create_hermes_fixture(root: Path, now: float) -> None:
+    (root / "state").mkdir(parents=True)
+    (root / "cron").mkdir(parents=True)
+    (root / "profiles" / "cody").mkdir(parents=True)
+
+    (root / "gateway_state.json").write_text(json.dumps({
+        "pid": 999999999,
+        "gateway_state": "running",
+        "code_version": "1.1.2",
+        "code_sha": "abcdef1234567890",
+        "active_agents": 1,
+        "served_profiles": ["default", "cody"],
+        "parked_profiles": {},
+        "session_store": {"status": "ok"},
+        "platforms": {
+            "whatsapp": {
+                "state": "retrying",
+                "needs_attention": True,
+                "error_code": "bridge_exited",
+                "error_message": "Bridge exited",
+                "updated_at": now,
+            },
+            "cody:whatsapp": {
+                "state": "connected",
+                "needs_attention": False,
+                "updated_at": now,
+            },
+        },
+        "updated_at": now,
+    }))
+    (root / "state" / "gateway.heartbeat").write_text(json.dumps({
+        "updated_at": now,
+        "mem": {"rss_kib": 204800},
+        "oom": {"host_oom_kills": 0},
+    }))
+    (root / "cron" / "dispatch_held.json").write_text(json.dumps({"since": now - 60, "last": now}))
+    (root / "ESTOP").write_text(json.dumps({"reason": "maintenance"}))
+    (root / "cron" / "jobs.json").write_text(json.dumps([
+        {"id": "daily-summary", "name": "Daily Summary", "schedule": "0 9 * * *", "enabled": True}
+    ]))
+
+    con = sqlite3.connect(root / "cron" / "executions.db")
+    con.execute("""
+        CREATE TABLE executions (
+            id TEXT PRIMARY KEY, job_id TEXT, source TEXT, status TEXT,
+            claimed_at TEXT, started_at TEXT, finished_at TEXT, error TEXT, delivery_outcome TEXT
+        )
+    """)
+    con.execute(
+        "INSERT INTO executions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("ex1", "daily-summary", "cron", "failed", str(now - 30), str(now - 30), str(now - 10), "boom", None),
+    )
+    con.commit()
+    con.close()
+
+    con = sqlite3.connect(root / "kanban.db")
+    con.execute("""
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, priority INTEGER,
+            created_at INTEGER, started_at INTEGER, completed_at INTEGER,
+            last_failure_error TEXT, worker_pid INTEGER, result TEXT, model_override TEXT
+        )
+    """)
+    con.execute(
+        "INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("t1", "Build agents backend", "cody", "running", 1, int(now - 100), int(now - 50), None, None, None, None, None),
+    )
+    con.commit()
+    con.close()
+
+    con = sqlite3.connect(root / "state.db")
+    con.execute("""
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, source TEXT, created_source TEXT, model TEXT, billing_provider TEXT,
+            title TEXT, cwd TEXT, git_branch TEXT, started_at REAL, ended_at REAL,
+            last_activity_at REAL, last_activity_description TEXT, turn_started_at REAL,
+            message_count INTEGER, tool_call_count INTEGER, api_call_count INTEGER,
+            input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+            cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL,
+            actual_cost_usd REAL, cost_status TEXT, pinned INTEGER, archived INTEGER, hidden INTEGER
+        )
+    """)
+    con.execute("""
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT,
+            tool_name TEXT, tool_calls TEXT, content TEXT, timestamp REAL, finish_reason TEXT
+        )
+    """)
+    con.execute("""
+        CREATE TABLE session_model_usage (
+            session_id TEXT, model TEXT, billing_provider TEXT, api_call_count INTEGER,
+            input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+            cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL, actual_cost_usd REAL
+        )
+    """)
+    con.execute(
+        "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("s1", "whatsapp", "whatsapp", "gemini-3.1-flash-lite", "gemini", "Pump search",
+         "/home/trophy", "main", now - 500, None, now - 10, "", now - 5,
+         12, 3, 4, 1000, 200, 50, 0, 10, 0.12, None, "ok", 1, 0, 0),
+    )
+    con.execute(
+        "INSERT INTO messages (session_id, role, tool_name, tool_calls, content, timestamp, finish_reason) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("s1", "user", None, None, "hello with key sk-1234567890abcdefghijklmnop", now - 20, None),
+    )
+    con.execute(
+        "INSERT INTO messages (session_id, role, tool_name, tool_calls, content, timestamp, finish_reason) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("s1", "assistant", None, json.dumps([{"function": {"name": "web_search"}}]), "", now - 10, "tool_calls"),
+    )
+    con.execute(
+        "INSERT INTO session_model_usage VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ("s1", "gemini-3.1-flash-lite", "gemini", 4, 1000, 200, 50, 0, 10, 0.12, 0.0),
+    )
+    con.commit()
+    con.close()
+
+
+def _create_codex_fixture(root: Path, now: float) -> None:
+    root.mkdir(parents=True)
+    (root / "version.json").write_text(json.dumps({"latest_version": "0.180.0"}))
+    con = sqlite3.connect(root / "state_5.sqlite")
+    con.execute("""
+        CREATE TABLE threads (
+            id TEXT PRIMARY KEY, name TEXT, title TEXT, first_user_message TEXT, source TEXT,
+            originator TEXT, model TEXT, model_provider TEXT, cwd TEXT, git_branch TEXT,
+            git_origin_url TEXT, tokens_used INTEGER, cli_version TEXT, archived INTEGER,
+            is_pinned INTEGER, created_at_ms INTEGER, created_at INTEGER,
+            updated_at_ms INTEGER, updated_at INTEGER, recency_at_ms INTEGER, recency_at INTEGER
+        )
+    """)
+    ms = int(now * 1000)
+    con.execute(
+        "INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("cx1", "Inspect repo", "Inspect", "hello", "vscode", "codex-tui", "gpt-6-luna",
+         "openai", "/home/trophy", "main", None, 5000, "0.180.0", 0, 0, ms - 5000,
+         int(now - 5), ms - 1000, int(now - 1), ms - 1000, int(now - 1)),
+    )
+    con.commit()
+    con.close()
+
+    con = sqlite3.connect(root / "thread_history_1.sqlite")
+    con.execute("CREATE TABLE thread_turns (thread_id TEXT, status TEXT)")
+    con.execute(
+        "CREATE TABLE thread_items (thread_id TEXT, item_id TEXT, item_type TEXT, created_at_ms INTEGER, item_json TEXT)"
+    )
+    con.execute("INSERT INTO thread_turns VALUES (?, ?)", ("cx1", "in_progress"))
+    con.execute(
+        "INSERT INTO thread_items VALUES (?, ?, ?, ?, ?)",
+        ("cx1", "it1", "userMessage", ms - 2000, json.dumps({"content": [{"type": "text", "text": "Fix bug"}]})),
+    )
+    con.execute(
+        "INSERT INTO thread_items VALUES (?, ?, ?, ?, ?)",
+        ("cx1", "it2", "agentMessage", ms - 1000, json.dumps({"text": "Done fixing"})),
+    )
+    con.commit()
+    con.close()
+
+
+def _create_copilot_fixture(root: Path, now: float) -> None:
+    sdir = root / "session-state" / "cp1"
+    sdir.mkdir(parents=True)
+    (root / "open-sessions-state.json").write_text(json.dumps({
+        "cp1": {"working": True}
+    }))
+    con = sqlite3.connect(root / "session-store.db")
+    con.execute("""
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, branch TEXT,
+            host_type TEXT, summary TEXT, created_at TEXT, updated_at TEXT
+        )
+    """)
+    con.execute("""
+        CREATE TABLE turns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, turn_index INTEGER,
+            user_message TEXT, assistant_response TEXT, timestamp TEXT
+        )
+    """)
+    con.execute("CREATE TABLE checkpoints (id INTEGER PRIMARY KEY, session_id TEXT)")
+    con.execute("CREATE TABLE session_files (id INTEGER PRIMARY KEY, session_id TEXT)")
+    con.execute("""
+        CREATE TABLE assistant_usage_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, model TEXT, input_tokens INTEGER,
+            output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+            reasoning_tokens INTEGER, duration_ms REAL, time_to_first_token_ms REAL, created_at TEXT
+        )
+    """)
+    con.execute(
+        "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?)",
+        ("cp1", "/home/trophy", "Trophy01/companion", "main", "cli", "Review repo",
+         "2027-01-01T10:00:00Z", "2027-01-01T12:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO turns (session_id, turn_index, user_message, assistant_response, timestamp) VALUES (?,?,?,?,?)",
+        ("cp1", 1, "Hi", "Hello!", "2027-01-01T12:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO assistant_usage_events (model, input_tokens, output_tokens, cache_read_tokens, "
+        "cache_write_tokens, reasoning_tokens, duration_ms, time_to_first_token_ms, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        ("gpt-6-luna", 300, 100, 50, 0, 20, 420.0, 110.0, "2027-01-01T12:00:00Z"),
+    )
+    con.commit()
+    con.close()
+    (sdir / "events.jsonl").write_text(json.dumps({
+        "type": "tool.execution_start",
+        "timestamp": "2027-01-01T12:00:01Z",
+        "data": {"toolName": "view", "arguments": {"path": "/home/trophy/companion/README.md"}},
+    }) + "\n")
+
+
+def _create_claude_fixture(root: Path) -> None:
+    pdir = root / "projects" / "-home-trophy-companion"
+    pdir.mkdir(parents=True)
+    lines = [
+        {"type": "ai-title", "aiTitle": "Companion review", "sessionId": "cl1"},
+        {
+            "type": "user",
+            "uuid": "u1",
+            "cwd": "/home/trophy/companion",
+            "gitBranch": "main",
+            "version": "2.1.220",
+            "timestamp": "2027-01-01T12:00:00Z",
+            "message": {"content": "Check server"},
+        },
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "timestamp": "2027-01-01T12:00:05Z",
+            "message": {
+                "model": "claude-opus-5",
+                "content": [{"type": "text", "text": "Looks clean"}],
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 50,
+                    "cache_read_input_tokens": 20,
+                    "cache_creation_input_tokens": 10,
+                },
+            },
+        },
+    ]
+    (pdir / "cl1.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+
+
+def _create_antigravity_fixture(cli_root: Path) -> None:
+    log_dir = cli_root / "brain" / "ag1" / ".system_generated" / "logs"
+    log_dir.mkdir(parents=True)
+    lines = [
+        {
+            "step_index": 0,
+            "source": "USER",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2027-01-01T12:00:00Z",
+            "content": "<USER_REQUEST>\nSet up backend\n</USER_REQUEST>",
+        },
+        {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2027-01-01T12:00:03Z",
+            "model": "Gemini Helium",
+            "input_tokens": 200,
+            "cache_read_tokens": 50,
+            "output_tokens": 75,
+            "tool_calls": [{"name": "read_file"}],
+        },
+    ]
+    (log_dir / "transcript_full.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+
+
+class AgentsProvidersTests(unittest.TestCase):
+    def test_secret_redaction(self):
+        text = "token sk-1234567890abcdefghijklmnop and ghp_abcdefghijklmnopqrstuvwxyz123456"
+        redacted = redact_secrets(text)
+        self.assertNotIn("sk-12345", redacted)
+        self.assertNotIn("ghp_abcde", redacted)
+        self.assertIn("<redacted>", redacted)
+
+    def test_all_providers_collect_and_read_messages(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            _create_hermes_fixture(base / "hermes", now)
+            _create_codex_fixture(base / "codex", now)
+            _create_copilot_fixture(base / "copilot", now)
+            _create_claude_fixture(base / "claude")
+            _create_antigravity_fixture(base / "ag-cli")
+
+            h = hermes.collect(base / "hermes", now=now)
+            self.assertTrue(h["available"])
+            self.assertEqual(h["status"], "paused")
+            self.assertTrue(h["paused"])
+            self.assertEqual(h["pause_reason"], "maintenance")
+            self.assertEqual(h["gateway"]["state"], "stale")
+            self.assertEqual(h["cron"]["total_jobs"], 1)
+            self.assertEqual(h["cron"]["failed_runs"], 1)
+            self.assertEqual(h["kanban"]["counts"]["running"], 1)
+            self.assertEqual(h["tokens"]["input"], 1000)
+            self.assertEqual(len(h["profiles"]), 2)
+            hm = hermes.read_messages("s1", home=base / "hermes")
+            self.assertEqual(len(hm), 2)
+            self.assertNotIn("sk-12345", hm[0]["text"])
+
+            cx = codex.collect(base / "codex", now=now)
+            self.assertTrue(cx["available"])
+            self.assertEqual(cx["version"], "0.180.0")
+            self.assertEqual(cx["active_sessions"], 1)
+            self.assertEqual(cx["tokens"]["total"], 5000)
+            self.assertEqual(len(codex.read_messages("cx1", home=base / "codex")), 2)
+
+            cp = copilot.collect(base / "copilot", now=now)
+            self.assertTrue(cp["available"])
+            self.assertEqual(cp["status"], "running")
+            self.assertEqual(cp["tokens"]["input"], 300)
+            self.assertEqual(cp["recent_activity"][0]["tool"], "view")
+            self.assertEqual(len(copilot.read_messages("cp1", home=base / "copilot")), 2)
+
+            cl = claude.collect(base / "claude", now=now)
+            self.assertTrue(cl["available"])
+            self.assertEqual(cl["version"], "2.1.220")
+            self.assertEqual(cl["sessions"][0]["title"], "Companion review")
+            self.assertEqual(cl["tokens"]["input"], 100)
+            self.assertEqual(len(claude.read_messages("cl1", home=base / "claude")), 2)
+
+            ag = antigravity.collect([("cli", base / "ag-cli")], now=now)
+            self.assertTrue(ag["available"])
+            self.assertEqual(ag["tokens"]["output"], 75)
+            self.assertEqual(ag["sessions"][0]["title"], "Set up backend")
+            self.assertEqual(ag["sessions"][0]["tool_calls"], 1)
+            self.assertEqual(len(antigravity.read_messages("ag1", homes=[("cli", base / "ag-cli")])), 2)
+
+    def test_missing_directories_degrade_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "nope"
+            for snap in (
+                hermes.collect(missing),
+                codex.collect(missing),
+                copilot.collect(missing),
+                claude.collect(missing),
+                antigravity.collect([("cli", missing)]),
+            ):
+                self.assertFalse(snap["available"])
+                self.assertEqual(snap["status"], "unavailable")
+
+
+class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        now = time.time()
+        _create_hermes_fixture(self.base / "hermes", now)
+        _create_codex_fixture(self.base / "codex", now)
+        _create_copilot_fixture(self.base / "copilot", now)
+        _create_claude_fixture(self.base / "claude")
+        _create_antigravity_fixture(self.base / "ag-cli")
+        self.published = []
+        self.events = []
+
+        async def publish(topic, data):
+            self.published.append((topic, data))
+
+        async def event(topic, data):
+            self.events.append((topic, data))
+
+        self.mod = Agents(
+            publish,
+            poll_interval=60.0,
+            homes={
+                "hermes": self.base / "hermes",
+                "codex": self.base / "codex",
+                "copilot": self.base / "copilot",
+                "claude": self.base / "claude",
+                "antigravity": [("cli", self.base / "ag-cli")],
+            },
+        )
+        self.mod.event = event
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    async def test_refresh_publishes_full_snapshot_and_summary(self):
+        await self.mod.refresh({})
+        self.assertEqual(len(self.published), 1)
+        topic, snap = self.published[0]
+        self.assertEqual(topic, "agents")
+        self.assertEqual(snap["summary"]["available_agents"], 5)
+        self.assertTrue(snap["summary"]["hermes_paused"])
+        self.assertGreaterEqual(snap["summary"]["needs_attention"], 2)
+        self.assertEqual(snap["summary"]["tokens"]["total"], 1260 + 5000 + 470 + 180 + 325)
+
+    async def test_messages_command_validates_inputs(self):
+        res = await self.mod.get_messages({"agent": "hermes", "session_id": "s1", "limit": 10})
+        self.assertEqual(len(res["messages"]), 2)
+        for bad in (
+            {"agent": "unknown", "session_id": "s1"},
+            {"agent": "hermes", "session_id": "-rf"},
+            {"agent": "hermes", "session_id": "s1", "profile": "../etc"},
+            {"agent": "hermes", "session_id": "s1", "limit": True},
+            {"agent": "hermes", "session_id": "s1", "limit": 101},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(CommandError):
+                    await self.mod.get_messages(bad)
+
+    async def test_hermes_control_commands_validate_and_invoke_sh(self):
+        calls = []
+
+        async def fake_sh(*argv, **_kwargs):
+            calls.append(argv)
+            if argv[:3] == ("hermes", "usage", "--json"):
+                return json.dumps({"plan": "pro"})
+            return "ok"
+
+        with patch("agents.sh", side_effect=fake_sh):
+            await self.mod.hermes_pause({"reason": "sleeping"})
+            await self.mod.hermes_resume({})
+            usage = await self.mod.hermes_usage({"provider": "openai"})
+            await self.mod.hermes_cron({"action": "pause", "job_id": "daily-summary", "profile": "cody"})
+            with self.assertRaises(CommandError):
+                await self.mod.hermes_cron({"action": "pause"})
+            with self.assertRaises(CommandError):
+                await self.mod.hermes_cron({"action": "delete", "job_id": "daily-summary"})
+            with self.assertRaises(CommandError):
+                await self.mod.hermes_pause({"reason": 123})
+
+        self.assertEqual(usage, {"usage": {"plan": "pro"}})
+        self.assertEqual(calls, [
+            ("hermes", "pause", "--reason", "sleeping"),
+            ("hermes", "resume"),
+            ("hermes", "usage", "--json", "--provider", "openai"),
+            ("hermes", "-p", "cody", "cron", "pause", "daily-summary"),
+        ])
+
+    async def test_hermes_kanban_list_filters_and_validates(self):
+        res = await self.mod.hermes_kanban_list({"status": "running"})
+        self.assertEqual(len(res["tasks"]), 1)
+        self.assertEqual(res["tasks"][0]["id"], "t1")
+        with self.assertRaises(CommandError):
+            await self.mod.hermes_kanban_list({"status": "invalid"})
+
+    async def test_hermes_chat_emits_completion_event_and_validates(self):
+        with self.assertRaises(CommandError):
+            await self.mod.hermes_chat({"prompt": "   "})
+        with self.assertRaises(CommandError):
+            await self.mod.hermes_chat({"prompt": "hi", "model": "--bad"})
+
+        async def fake_sh(*argv, **_kwargs):
+            return "Hello from Hermes"
+
+        with patch("agents.sh", side_effect=fake_sh):
+            res = await self.mod.hermes_chat({
+                "prompt": "status?",
+                "profile": "default",
+                "session_id": "s1",
+                "model": "gemini-3.1-flash-lite",
+            })
+            self.assertEqual(res["status"], "started")
+            await asyncio.gather(*list(self.mod._job_tasks.values()))
+
+        self.assertEqual(len(self.events), 1)
+        topic, payload = self.events[0]
+        self.assertEqual(topic, "agents")
+        self.assertEqual(payload["kind"], "hermes.chat.result")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["output"], "Hello from Hermes")
+        self.assertEqual(self.mod._jobs, {})
+
+
+if __name__ == "__main__":
+    unittest.main()
