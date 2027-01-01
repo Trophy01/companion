@@ -85,6 +85,34 @@ void main() {
   );
 
   testWidgets(
+    'disconnect drops an unreleased intermediate value',
+    (tester) async {
+      var online = true;
+      final sent = <int>[];
+      final queue = VolumeCommandQueue(
+        send: (value) async {
+          sent.add(value);
+        },
+        isOnline: () => online,
+      );
+
+      queue.update(10);
+      queue.update(20);
+      await tester.pump();
+      expect(sent, [10]);
+
+      online = false;
+      queue.connectionChanged();
+      online = true;
+      queue.connectionChanged();
+      await tester.pump();
+      expect(sent, [10]);
+
+      queue.dispose();
+    },
+  );
+
+  testWidgets(
     'offline updates are discarded and the released value sends on reconnect',
     (tester) async {
       var online = false;
@@ -105,6 +133,38 @@ void main() {
       queue.connectionChanged();
       await tester.pump();
       expect(sent, [42]);
+
+      queue.dispose();
+    },
+  );
+
+  testWidgets(
+    'a release made during a disconnect is the only buffered value',
+    (tester) async {
+      var online = true;
+      final sent = <int>[];
+      final queue = VolumeCommandQueue(
+        send: (value) async {
+          sent.add(value);
+        },
+        isOnline: () => online,
+      );
+
+      queue.update(10);
+      queue.update(20);
+      await tester.pump();
+      expect(sent, [10]);
+
+      online = false;
+      queue.connectionChanged();
+      queue.release(47);
+      await tester.pump();
+      expect(sent, [10]);
+
+      online = true;
+      queue.connectionChanged();
+      await tester.pump();
+      expect(sent, [10, 47]);
 
       queue.dispose();
     },

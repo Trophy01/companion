@@ -168,6 +168,7 @@ class MediaBar extends StatelessWidget {
               const SizedBox(width: kGap),
               VolumeSlider(
                 value: volume,
+                topicRevision: a,
                 onChanged: (v) => sendVolumeCommand(
                   context,
                   'audio.set_volume',
@@ -277,9 +278,15 @@ class _OutputSelector extends StatelessWidget {
 
 class VolumeSlider extends StatefulWidget {
   final int value;
+  final Object topicRevision;
   final Future<void> Function(int) onChanged;
 
-  const VolumeSlider({super.key, required this.value, required this.onChanged});
+  const VolumeSlider({
+    super.key,
+    required this.value,
+    required this.topicRevision,
+    required this.onChanged,
+  });
 
   @override
   State<VolumeSlider> createState() => _VolumeSliderState();
@@ -290,6 +297,7 @@ class _VolumeSliderState extends State<VolumeSlider> {
   Timer? _releaseHoldTimer;
   late final VolumeCommandQueue _queue;
   bool _isDragging = false;
+  bool _needsRemoteReconciliation = false;
 
   @override
   void initState() {
@@ -305,7 +313,11 @@ class _VolumeSliderState extends State<VolumeSlider> {
   @override
   void didUpdateWidget(covariant VolumeSlider oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.value != oldWidget.value) {
+    if (_needsRemoteReconciliation &&
+        !identical(widget.topicRevision, oldWidget.topicRevision)) {
+      _localValue = widget.value.toDouble();
+      _needsRemoteReconciliation = false;
+    } else if (widget.value != oldWidget.value) {
       if (!_isDragging && _releaseHoldTimer == null) {
         _localValue = widget.value.toDouble();
       }
@@ -320,15 +332,29 @@ class _VolumeSliderState extends State<VolumeSlider> {
     super.dispose();
   }
 
-  void _onConnectionChanged() => _queue.connectionChanged();
+  void _onConnectionChanged() {
+    if (!Pc.instance.online && _isDragging) {
+      _needsRemoteReconciliation = true;
+    }
+    _queue.connectionChanged();
+  }
+
+  void _onChangeStart(double _) {
+    _isDragging = true;
+    if (!Pc.instance.online) {
+      _needsRemoteReconciliation = true;
+    }
+  }
 
   void _onChanged(double value) {
+    _needsRemoteReconciliation = !Pc.instance.online;
     setState(() => _localValue = value);
     _queue.update(value.round());
   }
 
   void _onRelease(double value) {
     _isDragging = false;
+    _needsRemoteReconciliation = false;
     _queue.release(value.round());
     _releaseHoldTimer?.cancel();
     _releaseHoldTimer = Timer(const Duration(milliseconds: 400), () {
@@ -355,7 +381,7 @@ class _VolumeSliderState extends State<VolumeSlider> {
               min: 0,
               max: 100,
               activeColor: p.accent,
-              onChangeStart: (_) => _isDragging = true,
+              onChangeStart: _onChangeStart,
               onChanged: _onChanged,
               onChangeEnd: _onRelease,
             ),

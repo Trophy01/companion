@@ -107,6 +107,7 @@ class MediaView extends StatelessWidget {
                         const SizedBox(height: 8),
                         VolumeSlider(
                           value: volume,
+                          topicRevision: d,
                           onChanged: (v) => sendVolumeCommand(
                             context,
                             'audio.set_volume',
@@ -173,6 +174,7 @@ class MediaView extends StatelessWidget {
                                           child: VolumeSlider(
                                             key: ValueKey('app-volume-${id ?? name}'),
                                             value: vol,
+                                            topicRevision: d,
                                             onChanged: (v) => sendVolumeCommand(
                                               context,
                                               'audio.set_app_volume',
