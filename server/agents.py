@@ -30,6 +30,7 @@ MAX_REASON_LEN = 200
 MAX_CHAT_OUTPUT = 12000
 MAX_CONCURRENT_CHAT_JOBS = 2
 CHAT_TIMEOUT = 180.0
+MAX_FINISHED_CHAT_JOBS = 20
 CRON_ACTIONS = {"list", "status", "pause", "resume", "run", "cancel"}
 KANBAN_STATUSES = {"triage", "todo", "ready", "running", "review", "blocked", "scheduled", "done", "archived"}
 AGENT_IDS = ("hermes", "codex", "copilot", "claude", "antigravity")
@@ -45,6 +46,7 @@ class Agents(Module):
         poll_interval: float = POLL_INTERVAL,
         homes: dict[str, Any] | None = None,
         max_concurrent_chats: int = MAX_CONCURRENT_CHAT_JOBS,
+        hermes_api=None,
     ):
         super().__init__(publish)
         if (
@@ -57,6 +59,14 @@ class Agents(Module):
         self._poll_interval = poll_interval
         self._homes = homes or {}
         self._max_concurrent_chats = max_concurrent_chats
+        configured_api, disabled_reason = hermes.ApiClient.configured(self._homes.get("hermes"))
+        self._hermes_api = hermes_api or configured_api
+        self._chat_disabled_reason = (
+            "Hermes API approval support has not been verified."
+            if self._hermes_api is not None
+            else disabled_reason
+        )
+        self._finished_jobs: list[dict[str, Any]] = []
         self._shutting_down = False
         self._caches: dict[str, dict[str, Any]] = {aid: {} for aid in AGENT_IDS}
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -70,6 +80,7 @@ class Agents(Module):
             "agents.hermes.resume": self.hermes_resume,
             "agents.hermes.usage": self.hermes_usage,
             "agents.hermes.chat": self.hermes_chat,
+            "agents.hermes.approval": self.hermes_approval,
             "agents.hermes.cancel": self.hermes_cancel,
             "agents.hermes.cron": self.hermes_cron,
             "agents.hermes.kanban_list": self.hermes_kanban_list,
@@ -139,6 +150,8 @@ class Agents(Module):
                 "profile": j.get("profile"),
                 "session_id": j.get("session_id"),
                 "prompt_preview": j.get("prompt_preview"),
+                "run_id": j.get("run_id"),
+                "pending_controls": j.get("pending_controls", []),
             }
             for jid, j in sorted(self._jobs.items(), key=lambda kv: kv[1]["started_at"], reverse=True)
         ]
@@ -157,11 +170,16 @@ class Agents(Module):
             "agents": providers,
             "recent_activity": recent_activity[:MAX_CROSS_ACTIVITY],
             "pending_jobs": pending,
+            "finished_jobs": list(self._finished_jobs),
+            "hermes_chat": {
+                "enabled": self._hermes_api is not None and self._chat_disabled_reason is None,
+                "reason": self._chat_disabled_reason or ("Hermes API approval support has not been verified." if self._hermes_api else "Hermes tablet chat is disabled: the PC Hermes API server and API_SERVER_KEY are not configured."),
+            },
         }
 
     async def _publish_snapshot(self, *, bypass_cache: bool = False) -> dict[str, Any]:
         async with self._refresh_lock:
-            snapshot = await asyncio.to_thread(self._collect_all, bypass_cache=bypass_cache)
+            snapshot = self._collect_all(bypass_cache=bypass_cache)
             await self.publish(snapshot)
             return snapshot
 
@@ -181,12 +199,33 @@ class Agents(Module):
 
     async def run(self):
         self._shutting_down = False
-        try:
-            while True:
+        await self._check_hermes_api()
+        while True:
+            try:
                 await self._publish_snapshot()
-                await asyncio.sleep(self._poll_interval)
-        finally:
-            await self.shutdown()
+            except asyncio.CancelledError:
+                await self.shutdown()
+                raise
+            except Exception:
+                # A lost tablet/status publish is independent from active Hermes runs.
+                pass
+            await asyncio.sleep(self._poll_interval)
+
+    async def _check_hermes_api(self) -> None:
+        if self._hermes_api is None:
+            self._chat_disabled_reason = "Hermes tablet chat is disabled: the PC Hermes API server and API_SERVER_KEY are not configured."
+            return
+        try:
+            await self._hermes_api.ensure_safe()
+            self._chat_disabled_reason = None
+        except Exception as exc:
+            self._chat_disabled_reason = str(exc) or "Hermes API approval support is unavailable."
+
+    def _finish_job(self, result: dict[str, Any]) -> None:
+        job_id = result.get("job_id")
+        self._finished_jobs = [j for j in self._finished_jobs if j.get("job_id") != job_id]
+        self._finished_jobs.insert(0, result)
+        del self._finished_jobs[MAX_FINISHED_CHAT_JOBS:]
 
     async def _emit(self, data: dict[str, Any]) -> None:
         if callable(self.event):
@@ -217,25 +256,15 @@ class Agents(Module):
             profile = validate_safe_id(profile, SAFE_PROFILE_RE)
             if not profile:
                 raise CommandError("Invalid profile")
-            messages = await asyncio.to_thread(
-                hermes.read_messages, session_id, profile, limit, self._homes.get("hermes")
-            )
+            messages = hermes.read_messages(session_id, profile, limit, self._homes.get("hermes"))
         elif agent == "codex":
-            messages = await asyncio.to_thread(
-                codex.read_messages, session_id, limit, self._homes.get("codex")
-            )
+            messages = codex.read_messages(session_id, limit, self._homes.get("codex"))
         elif agent == "copilot":
-            messages = await asyncio.to_thread(
-                copilot.read_messages, session_id, limit, self._homes.get("copilot")
-            )
+            messages = copilot.read_messages(session_id, limit, self._homes.get("copilot"))
         elif agent == "claude":
-            messages = await asyncio.to_thread(
-                claude.read_messages, session_id, limit, self._homes.get("claude")
-            )
+            messages = claude.read_messages(session_id, limit, self._homes.get("claude"))
         else:
-            messages = await asyncio.to_thread(
-                antigravity.read_messages, session_id, limit, self._homes.get("antigravity")
-            )
+            messages = antigravity.read_messages(session_id, limit, self._homes.get("antigravity"))
         return {"agent": agent, "session_id": session_id, "messages": messages}
 
     async def hermes_pause(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -281,7 +310,6 @@ class Agents(Module):
         safe_profile = validate_safe_id(profile, SAFE_PROFILE_RE)
         if not safe_profile:
             raise CommandError("Invalid profile")
-
         argv = ["hermes"]
         if safe_profile != "default":
             argv.extend(["-p", safe_profile])
@@ -305,14 +333,15 @@ class Agents(Module):
         limit = args.get("limit", 30)
         if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 100):
             raise CommandError("limit must be an integer between 1 and 100")
-        tasks = await asyncio.to_thread(
-            hermes.read_kanban_tasks, status, limit, self._homes.get("hermes")
-        )
+        tasks = hermes.read_kanban_tasks(status, limit, self._homes.get("hermes"))
         return {"tasks": tasks}
 
     async def hermes_chat(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._shutting_down:
             raise CommandError("Agents module is shutting down")
+        await self._check_hermes_api()
+        if self._hermes_api is None or self._chat_disabled_reason:
+            raise CommandError(self._chat_disabled_reason or "Hermes tablet chat is disabled because safe API approvals are unavailable.")
 
         prompt = args.get("prompt")
         if not isinstance(prompt, str):
@@ -329,6 +358,8 @@ class Agents(Module):
         safe_profile = validate_safe_id(profile, SAFE_PROFILE_RE)
         if not safe_profile:
             raise CommandError("Invalid profile")
+        if safe_profile != "default":
+            raise CommandError("Hermes tablet chat is disabled for named profiles until their PC-local API approval key is configured.")
 
         session_id = args.get("session_id")
         safe_session = None
@@ -350,15 +381,6 @@ class Agents(Module):
                 f"Too many concurrent Hermes chat jobs (max {self._max_concurrent_chats})"
             )
 
-        argv = ["hermes"]
-        if safe_profile != "default":
-            argv.extend(["-p", safe_profile])
-        if safe_session:
-            argv.extend(["--resume", safe_session])
-        if safe_model:
-            argv.extend(["-m", safe_model])
-        argv.extend(["-z", prompt])
-
         job_id = secrets.token_hex(6)
         self._jobs[job_id] = {
             "kind": "hermes.chat",
@@ -369,7 +391,21 @@ class Agents(Module):
             "prompt_preview": trunc(prompt, 80),
         }
         try:
-            task = asyncio.create_task(self._run_chat_job(job_id, argv, safe_profile, safe_session))
+            submitted = await self._hermes_api.call("POST", "/v1/runs", {
+                "input": prompt,
+                **({"session_id": safe_session} if safe_session else {}),
+                **({"model": safe_model} if safe_model else {}),
+            })
+            run_id = submitted.get("run_id") if isinstance(submitted, dict) else None
+            if not isinstance(run_id, str) or not run_id:
+                raise hermes.ApiUnavailable("Hermes API server returned an invalid run id.")
+            session_from_api = submitted.get("session_id") or safe_session
+            if not session_from_api:
+                initial = await self._hermes_api.call("GET", f"/v1/runs/{run_id}")
+                session_from_api = initial.get("session_id") if isinstance(initial, dict) else None
+            self._jobs[job_id]["session_id"] = session_from_api
+            self._jobs[job_id]["run_id"] = run_id
+            task = asyncio.create_task(self._run_chat_job(job_id, run_id, safe_profile, session_from_api))
         except Exception as exc:
             self._jobs.pop(job_id, None)
             error = trunc(f"Failed to launch Hermes chat job: {exc}", 300) or "Failed to launch Hermes chat job"
@@ -386,12 +422,12 @@ class Agents(Module):
             raise CommandError(error)
         self._job_tasks[job_id] = task
         await self._publish_snapshot()
-        return {"job_id": job_id, "status": "started", "profile": safe_profile, "session_id": safe_session}
+        return {"job_id": job_id, "status": "started", "profile": safe_profile, "session_id": session_from_api}
 
     async def _run_chat_job(
         self,
         job_id: str,
-        argv: list[str],
+        run_id: str,
         profile: str,
         session_id: str | None,
     ) -> None:
@@ -399,17 +435,36 @@ class Agents(Module):
         output: str | None = ""
         error: str | None = None
         try:
-            raw = await sh(*argv, timeout=CHAT_TIMEOUT)
-            output = raw[:MAX_CHAT_OUTPUT]
+            deadline = time.monotonic() + CHAT_TIMEOUT
+            while time.monotonic() < deadline:
+                status = await self._hermes_api.call("GET", f"/v1/runs/{run_id}")
+                if isinstance(status, dict):
+                    session_id = status.get("session_id") or session_id
+                    self._jobs[job_id]["session_id"] = session_id
+                    pending = status.get("pending_controls")
+                    if isinstance(pending, list):
+                        self._jobs[job_id]["pending_controls"] = pending
+                        await self._safe_refresh_snapshot(bypass_cache=False)
+                    state = status.get("status")
+                    if state in {"completed", "failed", "cancelled", "interrupted"}:
+                        ok = state == "completed"
+                        output = trunc(status.get("output"), MAX_CHAT_OUTPUT) if ok else None
+                        error = None if ok else trunc(status.get("error") or f"Hermes run {state}.", 300)
+                        break
+                await asyncio.sleep(0.5)
+            else:
+                ok = False
+                output = None
+                error = "Hermes chat timed out."
         except asyncio.CancelledError:
             ok = False
             output = None
             error = "Cancelled"
+            try:
+                await self._hermes_api.call("POST", f"/v1/runs/{run_id}/stop", {})
+            except Exception:
+                pass
             raise
-        except CommandError as exc:
-            ok = False
-            output = None
-            error = str(exc)[:300]
         except Exception as exc:
             ok = False
             output = None
@@ -417,7 +472,7 @@ class Agents(Module):
         finally:
             self._jobs.pop(job_id, None)
             self._job_tasks.pop(job_id, None)
-            await self._emit({
+            result = {
                 "kind": "hermes.chat.result",
                 "job_id": job_id,
                 "ok": ok,
@@ -425,7 +480,10 @@ class Agents(Module):
                 "session_id": session_id,
                 "output": output if ok else None,
                 "error": error,
-            })
+                "run_id": run_id,
+            }
+            self._finish_job({**result, "status": "done" if ok else "error", "finished_at": time.time()})
+            await self._emit(result)
             await self._safe_refresh_snapshot(bypass_cache=True)
 
     async def hermes_cancel(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -437,3 +495,25 @@ class Agents(Module):
             raise CommandError("Job not found or already finished")
         task.cancel()
         return {"job_id": job_id, "status": "cancelling"}
+
+    async def hermes_approval(self, args: dict[str, Any]) -> dict[str, Any]:
+        job_id = validate_safe_id(args.get("job_id"), SAFE_ID_RE)
+        request_id = validate_safe_id(args.get("request_id"), SAFE_ID_RE)
+        generation = args.get("execution_generation")
+        choice = args.get("choice")
+        if not job_id or not request_id or isinstance(generation, bool) or not isinstance(generation, int):
+            raise CommandError("Invalid approval identity")
+        if choice not in {"once", "deny"}:
+            raise CommandError("Approval choice must be once or deny")
+        job = self._jobs.get(job_id)
+        if not job or not job.get("run_id"):
+            raise CommandError("Chat job is not active")
+        controls = job.get("pending_controls", [])
+        if not any(isinstance(c, dict) and c.get("prompt_id") == request_id and c.get("execution_generation") == generation for c in controls):
+            raise CommandError("Approval request is stale or no longer pending")
+        await self._hermes_api.call("POST", f"/v1/runs/{job['run_id']}/approval", {
+            "request_id": request_id,
+            "execution_generation": generation,
+            "choice": choice,
+        })
+        return {"job_id": job_id, "choice": choice}

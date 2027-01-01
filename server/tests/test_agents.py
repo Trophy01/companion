@@ -362,6 +362,35 @@ class AgentsProvidersTests(unittest.TestCase):
                 self.assertEqual(snap["status"], "unavailable")
 
 
+class _FakeHermesApi:
+    def __init__(self):
+        self.calls = []
+        self.approvals = []
+        self.submissions = []
+        self.statuses = []
+        self._n = 0
+
+    async def ensure_safe(self):
+        return None
+
+    async def call(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if method == "POST" and path == "/v1/runs":
+            self._n += 1
+            self.submissions.append(body)
+            return {"run_id": f"run-{self._n}", "session_id": body.get("session_id") or f"api-session-{self._n}"}
+        if path.endswith("/approval"):
+            self.approvals.append((path, body))
+            return {"ok": True}
+        if path.endswith("/stop"):
+            return {"status": "stopping"}
+        if "/v1/runs/" in path:
+            if self.statuses:
+                return self.statuses[0]
+            return {"status": "completed", "session_id": f"api-session-{self._n}", "output": "Hello from Hermes"}
+        raise AssertionError((method, path))
+
+
 class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -381,6 +410,7 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         async def event(topic, data):
             self.events.append((topic, data))
 
+        self.api = _FakeHermesApi()
         self.mod = Agents(
             publish,
             poll_interval=60.0,
@@ -391,11 +421,73 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
                 "claude": self.base / "claude",
                 "antigravity": [("cli", self.base / "ag-cli")],
             },
+            hermes_api=self.api,
         )
         self.mod.event = event
 
     async def asyncTearDown(self):
         self.tmp.cleanup()
+
+    async def test_missing_or_unsafe_hermes_api_setup_is_disabled(self):
+        env_keys = ("API_SERVER_ENABLED", "API_SERVER_KEY", "API_SERVER_HOST", "API_SERVER_PORT")
+        for env in (
+            {},
+            {"API_SERVER_ENABLED": "true", "API_SERVER_KEY": "", "API_SERVER_HOST": "127.0.0.1"},
+            {"API_SERVER_ENABLED": "true", "API_SERVER_KEY": "1234567890abcdef", "API_SERVER_HOST": "0.0.0.0"},
+            {"API_SERVER_ENABLED": "true", "API_SERVER_KEY": "short", "API_SERVER_HOST": "127.0.0.1"},
+        ):
+            with self.subTest(env=env):
+                cleaned = {key: os.environ[key] for key in env_keys if key in os.environ}
+                with patch.dict(os.environ, env, clear=False):
+                    for key in env_keys:
+                        if key not in env:
+                            os.environ.pop(key, None)
+                    client, reason = hermes.ApiClient.configured(self.base / "hermes")
+                    self.assertIsNone(client)
+                    self.assertIn("disabled", reason)
+                for key in env_keys:
+                    os.environ.pop(key, None)
+                os.environ.update(cleaned)
+
+    async def test_api_capabilities_must_advertise_exact_approval_controls(self):
+        def unverified_request(method, path, body=None):
+            if (method, path) == ("GET", "/v1/capabilities"):
+                return {
+                    "auth": {"type": "bearer", "required": True},
+                    "features": {
+                        "run_submission": True,
+                        "run_status": True,
+                        "run_approval": True,
+                        "run_approval_response": True,
+                        "approval_events": True,
+                    },
+                    "endpoints": {
+                        "run_status": {"method": "GET", "path": "/v1/runs/{run_id}"},
+                        "run_approval": {"method": "GET", "path": "/v1/runs/{run_id}/approval"},
+                    },
+                }
+            raise AssertionError((method, path))
+
+        client = hermes.ApiClient("http://127.0.0.1:8642", "1234567890abcdef", request=unverified_request)
+        with self.assertRaisesRegex(hermes.ApiUnavailable, "explicit tool approvals"):
+            await client.ensure_safe()
+
+    async def test_no_safe_api_approval_fallback_invokes_cli(self):
+        class UnverifiedApi(_FakeHermesApi):
+            async def ensure_safe(self):
+                raise hermes.ApiUnavailable(
+                    "Hermes tablet chat is disabled: explicit tool approval was not verified."
+                )
+
+        self.mod._hermes_api = UnverifiedApi()
+        with patch("agents.sh") as cli:
+            with self.assertRaisesRegex(CommandError, "explicit tool approval"):
+                await self.mod.hermes_chat({"prompt": "make a change"})
+            cli.assert_not_called()
+
+    async def test_named_profiles_remain_disabled_until_independent_setup_exists(self):
+        with self.assertRaisesRegex(CommandError, "named profiles"):
+            await self.mod.hermes_chat({"prompt": "hello", "profile": "cody"})
 
     async def test_refresh_publishes_full_snapshot_and_summary(self):
         await self.mod.refresh({})
@@ -457,211 +549,96 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(CommandError):
             await self.mod.hermes_kanban_list({"status": "invalid"})
 
-    async def test_hermes_chat_emits_completion_event_and_validates(self):
+    async def test_hermes_chat_emits_completion_and_returns_session(self):
         with self.assertRaises(CommandError):
             await self.mod.hermes_chat({"prompt": "   "})
         with self.assertRaises(CommandError):
             await self.mod.hermes_chat({"prompt": "hi", "model": "--bad"})
+        res = await self.mod.hermes_chat({"prompt": "status?"})
+        self.assertEqual(res["session_id"], "api-session-1")
+        await asyncio.gather(*list(self.mod._job_tasks.values()))
+        result = self.events[-1][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["output"], "Hello from Hermes")
+        self.assertEqual(self.mod._finished_jobs[0]["job_id"], res["job_id"])
+        self.assertEqual(self.mod._collect_all()["finished_jobs"][0]["session_id"], "api-session-1")
 
-        async def fake_sh(*argv, **_kwargs):
-            return "Hello from Hermes"
+    async def test_safety_gate_fails_closed_without_approval_capability(self):
+        class UnsafeApi(_FakeHermesApi):
+            async def ensure_safe(self):
+                raise hermes.ApiUnavailable("This Hermes API does not support explicit tool approvals.")
+        self.mod._hermes_api = UnsafeApi()
+        with self.assertRaisesRegex(CommandError, "explicit tool approvals"):
+            await self.mod.hermes_chat({"prompt": "run something"})
+        self.assertFalse(self.mod._jobs)
+        self.assertFalse(self.mod._hermes_api.submissions)
 
-        with patch("agents.sh", side_effect=fake_sh):
-            res = await self.mod.hermes_chat({
-                "prompt": "status?",
-                "profile": "default",
-                "session_id": "s1",
-                "model": "gemini-3.1-flash-lite",
-            })
-            self.assertEqual(res["status"], "started")
-            await asyncio.gather(*list(self.mod._job_tasks.values()))
+    async def test_approval_requires_current_identity_and_forwards_explicit_choice(self):
+        self.mod._hermes_api.statuses = [{
+            "status": "running", "session_id": "api-session-1",
+            "pending_controls": [{"prompt_id": "approval1", "execution_generation": 4}],
+        }]
+        res = await self.mod.hermes_chat({"prompt": "do work"})
+        job_id = res["job_id"]
+        deadline = time.monotonic() + 2
+        while not self.mod._jobs[job_id].get("pending_controls") and time.monotonic() < deadline:
+            await asyncio.sleep(.01)
+        with self.assertRaisesRegex(CommandError, "stale"):
+            await self.mod.hermes_approval({"job_id": job_id, "request_id": "approval1", "execution_generation": 3, "choice": "once"})
+        await self.mod.hermes_approval({"job_id": job_id, "request_id": "approval1", "execution_generation": 4, "choice": "deny"})
+        self.assertEqual(self.mod._hermes_api.approvals[-1][1]["choice"], "deny")
+        task = self.mod._job_tasks[job_id]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
-        self.assertEqual(len(self.events), 1)
-        topic, payload = self.events[0]
-        self.assertEqual(topic, "agents")
-        self.assertEqual(payload["kind"], "hermes.chat.result")
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["output"], "Hello from Hermes")
-        self.assertEqual(self.mod._jobs, {})
-        self.assertEqual(self.mod._job_tasks, {})
+    async def test_finished_jobs_are_bounded_to_twenty_and_upsert_by_job_id(self):
+        for i in range(24):
+            self.mod._finish_job({"job_id": f"job{i}", "ok": True, "output": str(i)})
+        self.mod._finish_job({"job_id": "job23", "ok": False, "error": "updated"})
+        snapshot = self.mod._collect_all()
+        self.assertEqual(len(snapshot["finished_jobs"]), 20)
+        self.assertEqual(snapshot["finished_jobs"][0]["job_id"], "job23")
+        self.assertEqual(sum(j["job_id"] == "job23" for j in snapshot["finished_jobs"]), 1)
 
-    async def test_hermes_chat_enforces_concurrency_limit_and_rejects_excess(self):
-        for bad_limit in (0, -1, True):
-            with self.subTest(bad_limit=bad_limit):
-                with self.assertRaises(ValueError):
-                    Agents(lambda *_: None, max_concurrent_chats=bad_limit)
+    async def test_followup_chat_passes_returned_hermes_session(self):
+        first = await self.mod.hermes_chat({"prompt": "first"})
+        await asyncio.gather(*list(self.mod._job_tasks.values()))
+        second = await self.mod.hermes_chat({"prompt": "follow up", "session_id": first["session_id"]})
+        await asyncio.gather(*list(self.mod._job_tasks.values()))
+        submitted = [body for method, path, body in self.mod._hermes_api.calls if method == "POST" and path == "/v1/runs"]
+        self.assertEqual(submitted[1]["session_id"], first["session_id"])
+        self.assertEqual(second["session_id"], first["session_id"])
 
-        self.assertEqual(self.mod._max_concurrent_chats, MAX_CONCURRENT_CHAT_JOBS)
-        gate = asyncio.Event()
-        started = 0
-
-        async def blocking_sh(*_argv, **_kwargs):
-            nonlocal started
-            started += 1
-            await gate.wait()
-            return "done"
-
-        with patch("agents.sh", side_effect=blocking_sh):
-            started_ids = []
-            for idx in range(MAX_CONCURRENT_CHAT_JOBS):
-                res = await self.mod.hermes_chat({"prompt": f"job {idx}"})
-                started_ids.append(res["job_id"])
-
-            self.assertEqual(len(self.mod._job_tasks), MAX_CONCURRENT_CHAT_JOBS)
-            with self.assertRaises(CommandError) as ctx:
-                await self.mod.hermes_chat({"prompt": "one too many"})
-            self.assertIn("Too many concurrent", str(ctx.exception))
-            self.assertEqual(len(self.mod._job_tasks), MAX_CONCURRENT_CHAT_JOBS)
-
-            gate.set()
-            await asyncio.gather(*list(self.mod._job_tasks.values()))
-
-            # Slot is released after completion.
-            res = await self.mod.hermes_chat({"prompt": "after release"})
-            self.assertEqual(res["status"], "started")
-            await asyncio.gather(*list(self.mod._job_tasks.values()))
-
-        self.assertEqual(started, MAX_CONCURRENT_CHAT_JOBS + 1)
-        self.assertEqual(len(self.events), MAX_CONCURRENT_CHAT_JOBS + 1)
-        self.assertEqual(self.mod._jobs, {})
-        self.assertEqual(self.mod._job_tasks, {})
-
-    async def test_hermes_chat_launch_failures_emit_terminal_event_and_refresh(self):
-        failures = [
-            CommandError("hermes is not installed"),
-            PermissionError("Permission denied"),
-            OSError("Exec format error"),
-            ValueError("embedded null byte"),
-        ]
-        for exc in failures:
-            with self.subTest(exc=type(exc).__name__):
-                self.events.clear()
-                self.published.clear()
-                self.mod.last = None
-
-                async def failing_sh(*_argv, _exc=exc, **_kwargs):
-                    raise _exc
-
-                with patch("agents.sh", side_effect=failing_sh):
-                    res = await self.mod.hermes_chat({"prompt": "launch fail"})
-                    await asyncio.gather(*list(self.mod._job_tasks.values()))
-
-                self.assertEqual(self.mod._jobs, {})
-                self.assertEqual(self.mod._job_tasks, {})
-                self.assertEqual(len(self.events), 1)
-                topic, payload = self.events[0]
-                self.assertEqual(topic, "agents")
-                self.assertEqual(payload["kind"], "hermes.chat.result")
-                self.assertEqual(payload["job_id"], res["job_id"])
-                self.assertFalse(payload["ok"])
-                self.assertIsNone(payload["output"])
-                self.assertTrue(payload["error"])
-                self.assertTrue(self.published)
-                self.assertEqual(self.published[-1][1]["pending_jobs"], [])
-
-        # NUL bytes are rejected cleanly before spawning.
-        with self.assertRaises(CommandError):
-            await self.mod.hermes_chat({"prompt": "bad\x00prompt"})
-
-        # Task-creation failure also emits a terminal event and refreshes the snapshot.
-        self.events.clear()
-        self.published.clear()
-        self.mod.last = None
-
-        def fail_create_task(coro):
-            coro.close()
-            raise RuntimeError("loop closed")
-
-        with patch("agents.asyncio.create_task", side_effect=fail_create_task):
-            with self.assertRaises(CommandError):
-                await self.mod.hermes_chat({"prompt": "task fail"})
-
-        self.assertEqual(self.mod._jobs, {})
-        self.assertEqual(self.mod._job_tasks, {})
-        self.assertEqual(len(self.events), 1)
-        self.assertFalse(self.events[0][1]["ok"])
-        self.assertIn("loop closed", self.events[0][1]["error"])
-        self.assertTrue(self.published)
-        self.assertEqual(self.published[-1][1]["pending_jobs"], [])
-
-    async def test_hermes_chat_cancellation_emits_event_and_refreshes_snapshot(self):
-        started = asyncio.Event()
-        release = asyncio.Event()
-
-        async def blocking_sh(*_argv, **_kwargs):
-            started.set()
-            await release.wait()
-            return "never"
-
-        with patch("agents.sh", side_effect=blocking_sh):
-            res = await self.mod.hermes_chat({"prompt": "wait forever"})
-            job_id = res["job_id"]
-            await started.wait()
-
-            self.assertEqual([j["job_id"] for j in self.published[-1][1]["pending_jobs"]], [job_id])
-            cancel_res = await self.mod.hermes_cancel({"job_id": job_id})
-            self.assertEqual(cancel_res, {"job_id": job_id, "status": "cancelling"})
-
-            results = await asyncio.gather(*list(self.mod._job_tasks.values()), return_exceptions=True)
-            self.assertEqual(len(results), 1)
-            self.assertIsInstance(results[0], asyncio.CancelledError)
-
-        self.assertEqual(self.mod._jobs, {})
-        self.assertEqual(self.mod._job_tasks, {})
-        self.assertEqual(len(self.events), 1)
-        self.assertEqual(self.events[0][1]["job_id"], job_id)
-        self.assertFalse(self.events[0][1]["ok"])
-        self.assertEqual(self.events[0][1]["error"], "Cancelled")
-        self.assertEqual(self.published[-1][1]["pending_jobs"], [])
-
-        with self.assertRaises(CommandError):
-            await self.mod.hermes_cancel({"job_id": job_id})
-
-    async def test_run_shutdown_cancels_and_awaits_active_jobs_and_terminates_process(self):
-        pid_file = self.base / "child.pid"
-        script = (
-            "import os, pathlib, time; "
-            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); "
-            "time.sleep(60)"
-        )
-
-        async def spawn_real_child(*_argv, timeout=180.0):
-            return await real_sh(sys.executable, "-c", script, timeout=timeout)
-
+    async def test_concurrency_limit_and_shutdown_stop_active_runs(self):
+        self.mod._hermes_api.statuses = [{"status": "running", "session_id": "api-session-1"}]
+        first = await self.mod.hermes_chat({"prompt": "one"})
+        second = await self.mod.hermes_chat({"prompt": "two"})
+        with self.assertRaisesRegex(CommandError, "Too many concurrent"):
+            await self.mod.hermes_chat({"prompt": "three"})
         run_task = asyncio.create_task(self.mod.run())
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(.02)
+        await self.mod.shutdown()
+        run_task.cancel()
+        await asyncio.gather(run_task, return_exceptions=True)
+        self.assertTrue(self.mod._job_tasks == {})
+        stopped = [path for method, path, _ in self.mod._hermes_api.calls if path.endswith("/stop")]
+        self.assertEqual(len(stopped), 2)
+        self.assertIn(first["job_id"], [e[1]["job_id"] for e in self.events])
+        self.assertIn(second["job_id"], [e[1]["job_id"] for e in self.events])
 
-        with patch("agents.sh", side_effect=spawn_real_child):
-            res = await self.mod.hermes_chat({"prompt": "long task"})
-            job_id = res["job_id"]
-            job_task = self.mod._job_tasks[job_id]
+    async def test_status_publish_failure_does_not_cancel_running_chat(self):
+        self.mod._hermes_api.statuses = [{"status": "running", "session_id": "api-session-1"}]
 
-            deadline = time.monotonic() + 5.0
-            while not pid_file.exists() and time.monotonic() < deadline:
-                await asyncio.sleep(0.02)
-            self.assertTrue(pid_file.exists(), "expected child process to write PID")
-            child_pid = int(pid_file.read_text().strip())
-            os.kill(child_pid, 0)  # confirm child is alive before shutdown
+        async def broken_publish(data):
+            raise RuntimeError("tablet publish failed")
 
-            run_task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await run_task
-
-        self.assertTrue(job_task.done())
-        self.assertTrue(job_task.cancelled())
-        self.assertEqual(self.mod._jobs, {})
-        self.assertEqual(self.mod._job_tasks, {})
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child_pid, 0)
-
-        self.assertEqual(len(self.events), 1)
-        self.assertEqual(self.events[0][1]["job_id"], job_id)
-        self.assertFalse(self.events[0][1]["ok"])
-        self.assertEqual(self.events[0][1]["error"], "Cancelled")
-        self.assertEqual(self.published[-1][1]["pending_jobs"], [])
-
-        with self.assertRaises(CommandError):
-            await self.mod.hermes_chat({"prompt": "during shutdown"})
+        self.mod.publish = broken_publish
+        with self.assertRaisesRegex(RuntimeError, "tablet publish failed"):
+            await self.mod.hermes_chat({"prompt": "survive snapshot error"})
+        job_id = next(iter(self.mod._job_tasks))
+        task = self.mod._job_tasks[job_id]
+        self.assertFalse(task.done())
+        await self.mod.shutdown()
 
 
 if __name__ == "__main__":

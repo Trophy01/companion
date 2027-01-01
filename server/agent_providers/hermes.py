@@ -1,10 +1,13 @@
 """Deep read-only collector and CLI helper for Hermes Agent (~/.hermes)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,82 @@ from . import (
 ACTIVE_WINDOW_SECONDS = 90.0
 MAX_SESSIONS = 15
 MAX_ACTIVITY = 15
+
+
+class ApiUnavailable(RuntimeError):
+    pass
+
+
+class ApiClient:
+    """PC-local, authenticated Hermes API client. Never falls back to the CLI."""
+
+    def __init__(self, base_url: str, key: str, *, request=None):
+        self.base_url = base_url.rstrip("/")
+        self._key = key
+        self._request = request or self._http_request
+
+    @staticmethod
+    def configured(home: Path | None = None) -> tuple["ApiClient | None", str | None]:
+        values: dict[str, str] = {}
+        env_path = (home or default_home()) / ".env"
+        try:
+            for line in env_path.read_text().splitlines():
+                key, sep, value = line.partition("=")
+                if sep and key.strip() in {"API_SERVER_ENABLED", "API_SERVER_KEY", "API_SERVER_PORT", "API_SERVER_HOST"}:
+                    values[key.strip()] = value.strip().strip('"\'')
+        except OSError:
+            pass
+        enabled = os.environ.get("API_SERVER_ENABLED", values.get("API_SERVER_ENABLED", "false"))
+        key = os.environ.get("API_SERVER_KEY", values.get("API_SERVER_KEY", ""))
+        host = os.environ.get("API_SERVER_HOST", values.get("API_SERVER_HOST", "127.0.0.1"))
+        port = os.environ.get("API_SERVER_PORT", values.get("API_SERVER_PORT", "8642"))
+        if enabled.lower() != "true" or not key:
+            return None, "Hermes tablet chat is disabled: the PC Hermes API server and API_SERVER_KEY are not configured."
+        if len(key) < 16 or key.lower() in {"change-me", "change-me-local-dev", "secret", "test", "password"}:
+            return None, "Hermes tablet chat is disabled: API_SERVER_KEY is missing or too weak."
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            return None, "Hermes tablet chat is disabled: the Hermes API server must be bound to this PC only."
+        if not port.isdigit() or not 1 <= int(port) <= 65535:
+            return None, "Hermes tablet chat is disabled: the PC Hermes API server port is invalid."
+        return ApiClient(f"http://{host}:{port}", key), None
+
+    def _http_request(self, method: str, path: str, body: dict | None = None):
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(
+            self.base_url + path, data=data, method=method,
+            headers={"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return json.loads(response.read())
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            raise ApiUnavailable("Hermes API server is unavailable") from exc
+
+    async def call(self, method: str, path: str, body: dict | None = None):
+        return await asyncio.to_thread(self._request, method, path, body)
+
+    async def ensure_safe(self) -> None:
+        capabilities = await self.call("GET", "/v1/capabilities")
+        features = capabilities.get("features", {}) if isinstance(capabilities, dict) else {}
+        endpoints = capabilities.get("endpoints", {}) if isinstance(capabilities, dict) else {}
+        auth = capabilities.get("auth", {}) if isinstance(capabilities, dict) else {}
+        exact_endpoints = (
+            isinstance(endpoints, dict)
+            and endpoints.get("run_status") == {"method": "GET", "path": "/v1/runs/{run_id}"}
+            and endpoints.get("run_approval") == {"method": "POST", "path": "/v1/runs/{run_id}/approval"}
+        )
+        approved = (
+            isinstance(auth, dict)
+            and auth.get("type") == "bearer"
+            and auth.get("required") is True
+            and exact_endpoints
+            and features.get("run_submission") is True
+            and features.get("run_status") is True
+            and features.get("approval_events") is True
+            and features.get("run_approval_response") is True
+        )
+        if not approved:
+            raise ApiUnavailable("Hermes tablet chat is disabled: this API server does not support explicit tool approvals.")
 
 
 def default_home() -> Path:
