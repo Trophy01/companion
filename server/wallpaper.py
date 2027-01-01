@@ -1,3 +1,4 @@
+import asyncio
 from base import Module, CommandError, sh
 import json, os, hashlib, pathlib, time
 
@@ -59,7 +60,6 @@ class Wallpaper(Module):
             await asyncio.sleep(1)
 
     async def _update(self):
-        import asyncio
         try:
             with open(self.wall_json, 'r') as f:
                 wall_data = json.load(f)

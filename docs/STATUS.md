@@ -83,6 +83,36 @@ Update this file in the same commit as the work it describes.
   seeking has not been verified on a tablet or against live PC MPRIS, and no service was
   started or left running. No APK was built.
 
+## Wallpaper poller runtime follow-up (2027-01-01)
+
+- A temporary hub smoke test listened on ports 8787/8788 and loaded the modules, but
+  the wallpaper poller repeatedly crashed with `NameError: name 'asyncio' is not
+  defined` and restarted. The hub process was stopped, and both ports were confirmed
+  no longer listening. The smoke test used an isolated test configuration.
+- Imported `asyncio` at module scope in `wallpaper.py` and added a regression test that
+  runs the real polling loop through its update and wait before stopping it with a test
+  sentinel.
+- Verified from `server/`:
+  - `python3 -m unittest discover -s tests -v` — all 24 tests passed; the expected
+    missing-module warnings for `system` and `agents` were logged.
+  - `python3 -m compileall -q .` — passed.
+- Live module data and tablet interaction remain unverified. No service was left running,
+  no pairing credentials were used, and no APK was built.
+
+## Post-fix temporary hub smoke test (2027-01-01)
+
+- On Arch, the hub logged `listening on port 8787 with media, audio, stats,
+  notifications, wallpaper`. The only expected warnings were that `system` and
+  `agents` were absent. No wallpaper restart warning appeared during the observation
+  interval.
+- HTTPS `/ws` without a token returned 401. UDP `TABCOMPANION?` returned discovery
+  information with port 8787.
+- The hub was stopped and both ports were verified closed. The test used an isolated
+  session-path configuration; its temporary certificate and key were removed. No
+  persistent service remains.
+- Authenticated WebSocket state/commands and tablet pairing were not tested. Local
+  Flutter/build/device limitations described in the handoff above remain.
+
 ## Current handoff (2027-01-01)
 
 - Repaired the screen draft's duplicate Flutter/material imports, duplicate pairing type,
