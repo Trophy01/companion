@@ -11,11 +11,11 @@ class Audio(Module):
         self._outputs = []
         self._apps = []
         self.commands = {
-            "set_volume": self.set_volume,
-            "set_mute": self.set_mute,
-            "set_output": self.set_output,
-            "set_app_volume": self.set_app_volume,
-            "set_app_mute": self.set_app_mute,
+            "audio.set_volume": self.set_volume,
+            "audio.set_mute": self.set_mute,
+            "audio.set_output": self.set_output,
+            "audio.set_app_volume": self.set_app_volume,
+            "audio.set_app_mute": self.set_app_mute,
         }
 
     @staticmethod
@@ -33,6 +33,13 @@ class Audio(Module):
         if not isinstance(val, bool):
             raise CommandError(f"Invalid {name}")
         return val
+
+    @classmethod
+    def _check_volume(cls, val):
+        volume = cls._check_int(val, "volume")
+        if not 0 <= volume <= 100:
+            raise CommandError("volume must be between 0 and 100")
+        return volume
 
     async def _get_sinks(self):
         out = await sh("pactl", "-f", "json", "list", "sinks")
@@ -125,7 +132,7 @@ class Audio(Module):
         raise CommandError("Subscribe process ended unexpectedly")
 
     async def set_volume(self, args):
-        vol = self._check_int(args.get("volume"), "volume")
+        vol = self._check_volume(args.get("volume"))
         output = args.get("output", "@DEFAULT_SINK@")
         current_outputs = [o["name"] for o in self._outputs]
         if output != "@DEFAULT_SINK@" and output not in current_outputs:
@@ -155,7 +162,7 @@ class Audio(Module):
         await self._refresh()
 
     async def set_app_volume(self, args):
-        vol = self._check_int(args.get("volume"), "volume")
+        vol = self._check_volume(args.get("volume"))
         app_id = self._check_int(args.get("id"), "id")
         current_apps = [a["id"] for a in self._apps]
         if app_id not in current_apps:

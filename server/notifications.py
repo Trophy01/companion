@@ -15,8 +15,14 @@ class Notifications(Module):
         self.next_id = 1
         self.last_read_time = 0.0
         self.process = None
+        self.commands = {
+            "notifications.dismiss": self.notifications_dismiss,
+            "notifications.clear": self.notifications_clear,
+            "notifications.mark_read": self.notifications_mark_read,
+        }
 
     async def run(self):
+        await self._publish()
         try:
             self.process = await asyncio.create_subprocess_exec(
                 "busctl", "--user", "--json=short", "monitor",
@@ -41,11 +47,11 @@ class Notifications(Module):
                 app_name, _, _, summary, body, _, hints, _ = payload
                 if not isinstance(hints, dict):
                     hints = {}
-                if hints.get("transient", {}).get("data", False):
+                if self._hint_data(hints, "transient", False) is True:
                     continue
                 body = self._clean_body(body)
-                urgency = hints.get("urgency", {}).get("data", 1)
-                if urgency not in (0, 1, 2):
+                urgency = self._hint_data(hints, "urgency", 1)
+                if type(urgency) is not int or urgency not in (0, 1, 2):
                     urgency = 1
                 now = time.time()
                 if self.items:
@@ -70,12 +76,20 @@ class Notifications(Module):
                 await self._publish()
         finally:
             if self.process:
-                self.process.kill()
                 try:
+                    if self.process.returncode is None:
+                        self.process.kill()
                     await self.process.wait()
                 except Exception:
                     pass
-            raise CommandError("Bus monitor ended unexpectedly")
+        raise CommandError("Bus monitor ended unexpectedly")
+
+    @staticmethod
+    def _hint_data(hints, name, default):
+        value = hints.get(name, default)
+        if isinstance(value, dict):
+            value = value.get("data", default)
+        return value
 
     def _clean_body(self, body):
         if not body:
@@ -93,7 +107,7 @@ class Notifications(Module):
 
     async def notifications_dismiss(self, args):
         item_id = args.get("id")
-        if not isinstance(item_id, int):
+        if isinstance(item_id, bool) or not isinstance(item_id, int):
             raise CommandError("id must be int")
         self.items = [i for i in self.items if i["id"] != item_id]
         await self._publish()
