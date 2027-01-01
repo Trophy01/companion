@@ -8,7 +8,8 @@ Update this file in the same commit as the work it describes.
 - Capturing desktop notifications with `busctl --user monitor`.
 - Reading media, volume, sensors and the wallpaper path on the PC by hand.
 
-- App core passes `flutter analyze` (compiles; not yet run on a device).
+- The app core had previously passed `flutter analyze`; the current full-app analyzer
+  run could not execute in this workspace (see the tablet integration milestone below).
 
 ## Server foundation milestone (2027-01-01)
 
@@ -71,11 +72,33 @@ Update this file in the same commit as the work it describes.
 - Repaired the screen draft's duplicate Flutter/material imports, duplicate pairing type,
   `runCommand` argument mismatch, malformed `BoxDecoration`, bad palette access, invalid
   numeric/list typing, and other reported compile issues.
-- Python compilation passes and Dart's formatter can parse the app sources. Full
-  `flutter analyze` and APK build remain unverified: this workspace's Flutter launcher
-  reports `unionfs failed`, and the read-only SDK cannot update its engine cache. The
-  cloud toolchain and Hermes laptop session are not connected to this workspace.
+- Python compilation passes. Flutter formatting, full `flutter analyze`, and APK build
+  remain unverified: both local Dart/Flutter commands below returned `unionfs failed`.
+  The cloud toolchain and Hermes laptop session are not connected to this workspace.
 - No APK has been produced or transferred from this workspace.
+
+## Tablet integration milestone (2027-01-01)
+
+- Reviewed the literal media/audio command names and argument maps in `pc.dart`,
+  `media_view.dart`, and `media_bar.dart` against the registered hub commands. The
+  Task 2 command-contract test passed, so no Dart command changes were needed. Socket
+  access remains in `pc.dart`.
+- Added Arch PC hub startup instructions to the README, including the `python-aiohttp`
+  dependency, PC utilities, TCP/UDP ports, foreground stop procedure, and the fact that
+  systemd auto-start is not included.
+- Verified:
+  - From `server/`, `python3 -m unittest tests.test_command_contract -v` — all 15
+    tests passed, including the shipped-view command registration contract.
+  - From `server/`, `python3 -m unittest discover -s tests -v` — all 22 tests passed;
+    expected warnings for missing `system` and `agents` modules were logged.
+  - From `server/`, `python3 -m compileall -q .` — passed.
+  - From `app/`, `dart format --output=none --set-exit-if-changed lib` — printed
+    `unionfs failed` (launcher exit status 0); formatter check could not be verified.
+  - From `app/`, `flutter analyze --no-pub` — printed `unionfs failed` (launcher exit
+    status 0); analysis could not be verified.
+- Still unverified: cloud formatting/analyzer and APK build, hub startup and live
+  commands on the Arch PC, pairing and network behavior on the physical tablet. No APK
+  was built, no device was installed, and no persistent service was started.
 
 ## Not yet run as applications
 
@@ -85,21 +108,21 @@ Update this file in the same commit as the work it describes.
 
 ## Next, in order
 
-1. **PC modules:** run the hub on the real PC and verify live topic publication and every
-   registered command, including media player selection, audio controls, notifications,
-   and wallpaper updates.
-2. **Screens (Cody):** `python3 cody/cody.py cody/jobs_ui.json app/lib/views` writes the pairing,
-   media bar, main and media screens. Review, then `flutter analyze` and build in the cloud.
-3. `app/lib/views/agent_view.dart` is a placeholder; the real one is step 8.
-4. Replace the template's `app/test/widget_test.dart` with real tests.
-5. Render the screens with sample data and polish them.
-6. **First install on the tablet.** Test with each screen off, Wi-Fi off, and the laptop suspended.
-7. **`server/system.py`:** lock, suspend, workspaces, brightness, wallpaper picker.
+1. **PC modules:** run the hub in the foreground on the real PC and verify live topic
+   publication and every registered command, including media player selection, audio
+   controls, notifications, and wallpaper updates.
+2. Run formatting and analysis using the connected cloud toolchain, then render screens with
+   sample data and polish them.
+3. **First install on the tablet.** Test pairing, state and media/audio controls, screen-off
+   and resume, Wi-Fi loss, and PC suspend/reconnect.
+4. `app/lib/views/agent_view.dart` is a placeholder; the real one is step 7.
+5. Replace the template's `app/test/widget_test.dart` with real tests.
+6. **`server/system.py`:** lock, suspend, workspaces, brightness, wallpaper picker.
    Suspend and power actions need a confirmation on the tablet.
-8. **`server/agents.py` and Agent view:** Hermes chat, live tool activity, stop, approve/deny,
+7. **`server/agents.py` and Agent view:** Hermes chat, live tool activity, stop, approve/deny,
    scheduled jobs. The Hermes API server is currently turned off on the PC.
-9. Start the hub automatically as a systemd user service.
-10. Equaliser through EasyEffects (no presets exist yet).
+8. Start the hub automatically as a systemd user service.
+9. Equaliser through EasyEffects (no presets exist yet).
 
 ## Known facts
 

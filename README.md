@@ -72,6 +72,25 @@ cd app && flutter build apk --release --target-platform android-arm64
 The APK lands in `app/build/app/outputs/flutter-apk/`. Install it from the PC with
 `adb install -r app-release.apk` after turning on USB debugging on the tablet.
 
+## Running the hub on the Arch PC
+
+Install Python 3 and the hub dependency and PC utilities (Arch packages):
+
+```
+sudo pacman -S python-aiohttp playerctl libpulse systemd iproute2 openssl libnotify
+```
+
+From the project directory, start the hub in the foreground:
+
+```
+python3 server/main.py
+```
+
+The tablet and PC must be on the same home LAN. The hub uses TLS TCP port **8787**
+for pairing, state, and commands, and UDP port **8788** for discovery; allow these
+ports on the PC firewall for the home LAN only. Press **Ctrl+C** in the terminal to
+stop it. A systemd auto-start service is **not included yet**.
+
 ## Working with Cody
 
 The owner wants Cody (Qwen) to write most of the code and a stronger model to specify and review it.
