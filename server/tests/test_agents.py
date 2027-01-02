@@ -368,6 +368,7 @@ class _FakeHermesApi:
         self.approvals = []
         self.submissions = []
         self.statuses = []
+        self.next_run_id = None
         self._n = 0
 
     async def ensure_safe(self):
@@ -378,7 +379,8 @@ class _FakeHermesApi:
         if method == "POST" and path == "/v1/runs":
             self._n += 1
             self.submissions.append(body)
-            return {"run_id": f"run-{self._n}", "session_id": body.get("session_id") or f"api-session-{self._n}"}
+            run_id = self.next_run_id if self.next_run_id is not None else f"run-{self._n}"
+            return {"run_id": run_id, "session_id": body.get("session_id") or f"api-session-{self._n}"}
         if path.endswith("/approval"):
             self.approvals.append((path, body))
             return {"ok": True}
@@ -472,45 +474,79 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(hermes.ApiUnavailable, "explicit tool approvals"):
             await client.ensure_safe()
 
-    async def test_api_server_config_host_overrides_env_and_remote_bind_is_rejected(self):
+    async def test_api_server_env_host_overrides_config_and_remote_effective_bind_is_rejected(self):
         hermes_home = self.base / "configured-hermes"
         hermes_home.mkdir()
-        (hermes_home / ".env").write_text("API_SERVER_ENABLED=true\nAPI_SERVER_KEY=local-test-key-123456\n")
+        (hermes_home / ".env").write_text("API_SERVER_KEY=local-test-key-123456\n")
         (hermes_home / "config.yaml").write_text(
             "platforms:\n"
             "  api_server:\n"
             "    extra:\n"
             "      host: 0.0.0.0\n"
+            "      port: 9555\n"
         )
         with patch.dict(os.environ, {
-            "API_SERVER_ENABLED": "true",
             "API_SERVER_KEY": "local-test-key-123456",
             "API_SERVER_HOST": "127.0.0.1",
+            "API_SERVER_PORT": "8642",
         }, clear=False):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://127.0.0.1:8642")
+
+        with patch.dict(os.environ, {
+            "API_SERVER_KEY": "local-test-key-123456",
+        }, clear=True):
             client, reason = hermes.ApiClient.configured(hermes_home)
         self.assertIsNone(client)
         self.assertIn("bound to this PC only", reason)
 
-    async def test_api_server_config_port_overrides_env_for_client_url(self):
+    async def test_api_server_is_key_enabled_without_enabled_env_and_explicit_false_disables(self):
         hermes_home = self.base / "configured-port-hermes"
         hermes_home.mkdir()
-        (hermes_home / ".env").write_text("API_SERVER_ENABLED=true\nAPI_SERVER_KEY=local-test-key-123456\n")
+        (hermes_home / ".env").write_text("API_SERVER_KEY=local-test-key-123456\n")
         (hermes_home / "config.yaml").write_text(
             "platforms:\n"
             "  api_server:\n"
             "    extra:\n"
             "      host: 127.0.0.1\n"
-            "      port: 9555\n"
         )
+        with patch.dict(os.environ, {
+            "API_SERVER_KEY": "local-test-key-123456",
+        }, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://127.0.0.1:8642")
+
+        (hermes_home / "config.yaml").write_text("platforms:\n  api_server:\n    enabled: false\n")
         with patch.dict(os.environ, {
             "API_SERVER_ENABLED": "true",
             "API_SERVER_KEY": "local-test-key-123456",
-            "API_SERVER_HOST": "0.0.0.0",
-            "API_SERVER_PORT": "8642",
-        }, clear=False):
+        }, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(client)
+        self.assertIn("explicitly false", reason)
+
+        (hermes_home / "config.yaml").write_text("platforms:\n  api_server:\n    enabled: true\n")
+        with patch.dict(os.environ, {
+            "API_SERVER_ENABLED": "false",
+            "API_SERVER_KEY": "local-test-key-123456",
+        }, clear=True):
             client, reason = hermes.ApiClient.configured(hermes_home)
         self.assertIsNone(reason)
-        self.assertEqual(client.base_url, "http://127.0.0.1:9555")
+        self.assertEqual(client.base_url, "http://127.0.0.1:8642")
+
+    async def test_malformed_api_run_id_is_rejected_before_path_interpolation(self):
+        for invalid_run_id in ("../escape", "run/nested", "", "run?query"):
+            with self.subTest(run_id=invalid_run_id):
+                self.mod._hermes_api.next_run_id = invalid_run_id
+                self.mod._hermes_api.calls.clear()
+                with self.assertRaisesRegex(CommandError, "invalid run id"):
+                    await self.mod.hermes_chat({"prompt": "must not poll"})
+                self.assertEqual(self.mod._hermes_api.calls, [
+                    ("POST", "/v1/runs", {"input": "must not poll"}),
+                ])
+                self.assertFalse(self.mod._jobs)
 
     async def test_api_capabilities_require_submission_and_stop_contracts(self):
         capabilities = {

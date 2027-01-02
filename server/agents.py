@@ -414,7 +414,7 @@ class Agents(Module):
                 **({"model": safe_model} if safe_model else {}),
             })
             run_id = submitted.get("run_id") if isinstance(submitted, dict) else None
-            if not isinstance(run_id, str) or not run_id:
+            if not isinstance(run_id, str) or not hermes.API_RUN_ID_RE.fullmatch(run_id):
                 raise hermes.ApiUnavailable("Hermes API server returned an invalid run id.")
             session_from_api = submitted.get("session_id") or safe_session
             if not session_from_api:

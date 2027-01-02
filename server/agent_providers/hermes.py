@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import time
 import urllib.error
@@ -29,6 +30,7 @@ from . import (
 ACTIVE_WINDOW_SECONDS = 90.0
 MAX_SESSIONS = 15
 MAX_ACTIVITY = 15
+API_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
 class ApiUnavailable(RuntimeError):
@@ -51,18 +53,13 @@ class ApiClient:
         try:
             for line in env_path.read_text().splitlines():
                 key, sep, value = line.partition("=")
-                if sep and key.strip() in {"API_SERVER_ENABLED", "API_SERVER_KEY", "API_SERVER_PORT", "API_SERVER_HOST"}:
+                if sep and key.strip() in {"API_SERVER_KEY", "API_SERVER_PORT", "API_SERVER_HOST"}:
                     values[key.strip()] = value.strip().strip('"\'')
         except OSError:
             pass
-        enabled = os.environ.get("API_SERVER_ENABLED", values.get("API_SERVER_ENABLED", "false"))
         key = os.environ.get("API_SERVER_KEY", values.get("API_SERVER_KEY", ""))
-        host = os.environ.get("API_SERVER_HOST", values.get("API_SERVER_HOST", "127.0.0.1"))
-        port = os.environ.get("API_SERVER_PORT", values.get("API_SERVER_PORT", "8642"))
-        if enabled.lower() != "true" or not key:
-            return None, "Hermes tablet chat is disabled: the PC Hermes API server and API_SERVER_KEY are not configured."
-        if len(key) < 16 or key.lower() in {"change-me", "change-me-local-dev", "secret", "test", "password"}:
-            return None, "Hermes tablet chat is disabled: API_SERVER_KEY is missing or too weak."
+        host = "127.0.0.1"
+        port = "8642"
         config_path = hermes_home / "config.yaml"
         if config_path.exists():
             try:
@@ -78,13 +75,35 @@ class ApiClient:
                         port = str(int(extra["port"]))
                     except (TypeError, ValueError, OverflowError):
                         port = "8642"
+                if "enabled" in platform_config:
+                    configured_enabled = platform_config.get("enabled")
+                    if isinstance(configured_enabled, str):
+                        configured_enabled = configured_enabled.strip().lower() in {"1", "true", "yes", "on"}
+                    else:
+                        configured_enabled = bool(configured_enabled)
+                    if not configured_enabled:
+                        return None, "Hermes tablet chat is disabled: platforms.api_server.enabled is explicitly false."
             except Exception:
                 return None, "Hermes tablet chat is disabled: the effective Hermes API bind address could not be verified."
+        env_host = os.environ.get("API_SERVER_HOST", values.get("API_SERVER_HOST", ""))
+        if env_host:
+            host = env_host
+        env_port = os.environ.get("API_SERVER_PORT", values.get("API_SERVER_PORT", ""))
+        if env_port:
+            try:
+                port = str(int(env_port))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        if not key:
+            return None, "Hermes tablet chat is disabled: the PC Hermes API server API_SERVER_KEY is not configured."
+        if len(key) < 16 or key.lower() in {"change-me", "change-me-local-dev", "secret", "test", "password"}:
+            return None, "Hermes tablet chat is disabled: API_SERVER_KEY is missing or too weak."
         if host not in {"127.0.0.1", "localhost", "::1"}:
             return None, "Hermes tablet chat is disabled: the Hermes API server must be bound to this PC only."
         if not port.isdigit() or not 1 <= int(port) <= 65535:
             return None, "Hermes tablet chat is disabled: the PC Hermes API server port is invalid."
-        return ApiClient(f"http://{host}:{port}", key), None
+        url_host = f"[{host}]" if ":" in host else host
+        return ApiClient(f"http://{url_host}:{port}", key), None
 
     def _http_request(self, method: str, path: str, body: dict | None = None):
         data = json.dumps(body).encode() if body is not None else None
