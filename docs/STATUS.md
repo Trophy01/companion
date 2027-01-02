@@ -239,3 +239,11 @@ Update this file in the same commit as the work it describes.
 - Tablet: 1920x1200, Unisoc T618, Android 14 at most on most units.
 - The local Flutter launcher has printed `unionfs failed` for formatting, analysis, and
   the one release-build attempt; none of those results is verified as successful.
+
+## Release V2 handoff (2027-01-02)
+
+- `release/v2` contains the Hermes environment/key precedence fix, chat persistence and recovery work, media/connection fixes, and the wallpaper-first UI implementation.
+- The PC-local Hermes API remains fail closed unless explicit approval support and loopback-only configuration are verified. Never run tablet chat through `hermes -z` or an auto-approve mode.
+- Server verification: `python3 -m compileall -q server` passed. A full `cd server && python3 -m unittest discover -s tests -v` run completed 69 tests with 68 passing and one stale obsolete test failure. The remaining failure expects a remote config host to be accepted without a usable environment key, contrary to the release safety rule. The three explicit environment/key overlay tests pass, as do heartbeat and cron-aging regressions.
+- Flutter verification: local SDK is Flutter 3.47.0 / Dart 3.13.0, below the app requirement Dart `^3.14.4`; `unionfs failed` is reported by the launcher and no compatible SDK was found, so `flutter analyze`, `flutter test`, layout screenshots and APK builds are unverified.
+- Not run: rendered tablet layout checks, APK build, tablet installation and live pairing/media/Agent/notification/weak-Wi-Fi/suspend smoke tests. These remain owner/cloud-PC checks.

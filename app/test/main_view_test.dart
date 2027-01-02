@@ -85,6 +85,54 @@ const _agentsTopicSnapshot = <String, dynamic>{
 };
 
 void main() {
+  testWidgets('Main renders compact gauges and notification history at 1280x800', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    Pc.instance.topic('stats').value = {
+      'cpu': 42,
+      'mem_used': 7,
+      'mem_total': 16,
+      'net': {'iface': 'eth0', 'down': 102400, 'up': 20480},
+      'agents': _agentsTopicSnapshot['agents'],
+      'temp': 61,
+      'uptime': 7200,
+    };
+    Pc.instance.topic('notifications').value = {
+      'unread': 2,
+      'items': [
+        {'id': 1, 'app': 'Calendar', 'title': 'Design review', 'body': 'Starts soon', 'urgency': 1, 'time': 0},
+        {'id': 2, 'app': 'Mail', 'title': 'Release update', 'body': 'APK ready', 'urgency': 2, 'time': 0},
+      ],
+    };
+
+    final motion = ValueNotifier<int>(0);
+    addTearDown(motion.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppTheme(
+          palette: const Palette(),
+          child: SceneScope(
+            scene: null,
+            motion: motion,
+            child: const Scaffold(body: MainView()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('CPU'), findsOneWidget);
+    expect(find.text('Memory'), findsOneWidget);
+    expect(find.text('Design review'), findsOneWidget);
+    expect(find.text('Release update'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Main renders the real-shaped agents topic snapshot', (
     tester,
   ) async {

@@ -71,38 +71,38 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: Listenable.merge([_wallpaper, Pc.instance.topic('wallpaper')]),
-        builder: (context, _) {
-          final colors = Pc.instance.topic('wallpaper').value['colors'];
-          return TweenAnimationBuilder<Palette>(
-            tween: PaletteTween(end: Palette.fromPc(colors is Map ? colors : const {})),
-            duration: const Duration(milliseconds: 900),
-            builder: (context, palette, _) => AppTheme(
-              palette: palette,
-              child: SceneScope(
-                scene: _wallpaper.scene,
-                motion: _pages,
-                child: MaterialApp(
-                  debugShowCheckedModeBanner: false,
-                  title: 'Companion',
-                  theme: ThemeData(
-                    brightness: Brightness.dark,
-                    fontFamily: 'Outfit',
-                    colorScheme: ColorScheme.fromSeed(
-                        seedColor: palette.accent, brightness: Brightness.dark),
-                    scaffoldBackgroundColor: Colors.black,
-                    snackBarTheme: const SnackBarThemeData(
-                      behavior: SnackBarBehavior.floating,
-                      backgroundColor: Color(0xFF202329),
-                    ),
-                  ),
-                  home: Shell(pages: _pages, chatStore: _chatStore),
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'Companion',
+        theme: ThemeData(
+          brightness: Brightness.dark,
+          fontFamily: 'Outfit',
+          colorScheme: ColorScheme.fromSeed(
+              seedColor: const Palette().accent, brightness: Brightness.dark),
+          scaffoldBackgroundColor: Colors.black,
+          snackBarTheme: const SnackBarThemeData(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: Color(0xFF202329),
+          ),
+        ),
+        home: ListenableBuilder(
+          listenable: Listenable.merge([_wallpaper, Pc.instance.topic('wallpaper')]),
+          builder: (context, _) {
+            final colors = Pc.instance.topic('wallpaper').value['colors'];
+            return TweenAnimationBuilder<Palette>(
+              tween: PaletteTween(end: Palette.fromPc(colors is Map ? colors : const {})),
+              duration: const Duration(milliseconds: 900),
+              builder: (context, palette, _) => AppTheme(
+                palette: palette,
+                child: SceneScope(
+                  scene: _wallpaper.scene,
+                  motion: _pages,
+                  child: Shell(pages: _pages, chatStore: _chatStore),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       );
 }
 
@@ -181,97 +181,101 @@ class _Wallpaper extends StatelessWidget {
   }
 }
 
-class _Home extends StatelessWidget {
+class _Home extends StatefulWidget {
   const _Home({super.key, required this.pages, required this.chatStore});
   final PageController pages;
   final ChatStore chatStore;
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
-        child: Column(children: [
-          Row(children: [
-            const _Clock(),
-            const SizedBox(width: 20),
-            const _LinkBadge(),
-            const Spacer(),
-            _Tabs(pages: pages),
-          ]),
-          const SizedBox(height: kGap),
-          Expanded(
-            child: PageView(
-              controller: pages,
-              clipBehavior: Clip.none,
-              children: [const MainView(), const MediaView(), AgentView(chatStore: chatStore)],
-            ),
-          ),
-        ]),
-      );
+  State<_Home> createState() => _HomeState();
 }
 
-class _Tabs extends StatelessWidget {
-  const _Tabs({required this.pages});
-  final PageController pages;
-  static const _items = [
-    (Icons.dashboard_rounded, 'Main'),
-    (Icons.music_note_rounded, 'Media'),
-    (Icons.auto_awesome_rounded, 'Agent'),
-  ];
-  static const _w = 124.0;
+class _HomeState extends State<_Home> {
+  static const _titles = ['Main', 'Media', 'Agent'];
+  Timer? _titleTimer;
+  String? _settledTitle;
 
   @override
-  Widget build(BuildContext context) {
-    final p = AppTheme.of(context);
-    return Glass(
-      radius: 30,
-      padding: const EdgeInsets.all(6),
-      child: SizedBox(
-        width: _w * _items.length,
-        height: 48,
-        child: ListenableBuilder(
-          listenable: pages,
-          builder: (context, _) {
-            final page = pages.hasClients && pages.position.haveDimensions
-                ? pages.page ?? 0
-                : 0.0;
-            return Stack(children: [
-              Transform.translate(
-                offset: Offset(page * _w, 0),
-                child: Container(
-                  width: _w,
-                  decoration: BoxDecoration(
-                      color: p.accent, borderRadius: BorderRadius.circular(24)),
-                ),
-              ),
-              Row(children: [
-                for (final (i, (icon, label)) in _items.indexed)
-                  Tap(
-                    label: label,
-                    onTap: () => pages.animateToPage(i,
-                        duration: const Duration(milliseconds: 520), curve: spring),
-                    child: SizedBox(
-                      width: _w,
-                      height: 48,
-                      child: _tab(icon, label,
-                          Color.lerp(p.onAccent, p.text, (page - i).abs().clamp(0, 1))!),
-                    ),
-                  ),
-              ]),
-            ]);
-          },
-        ),
-      ),
-    );
+  void initState() {
+    super.initState();
+    widget.pages.addListener(_onPageSettled);
   }
 
-  Widget _tab(IconData icon, String label, Color color) => Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 20, color: color),
-          const SizedBox(width: 8),
-          Text(label,
-              style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w600)),
-        ],
+  void _onPageSettled() {
+    if (!widget.pages.hasClients || !widget.pages.position.haveDimensions) return;
+    final page = widget.pages.page;
+    if (page == null || (page - page.round()).abs() > .01) return;
+    final title = _titles[page.round().clamp(0, _titles.length - 1)];
+    if (_settledTitle == title) return;
+    _titleTimer?.cancel();
+    setState(() => _settledTitle = title);
+    _titleTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _settledTitle = null);
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.pages.removeListener(_onPageSettled);
+    _titleTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Column(children: [
+              Row(children: [
+                const _Clock(),
+                const SizedBox(width: 20),
+                const _LinkBadge(),
+              ]),
+              const SizedBox(height: kGap),
+              Expanded(
+                child: PageView(
+                  controller: widget.pages,
+                  clipBehavior: Clip.none,
+                  onPageChanged: (index) {
+                    _titleTimer?.cancel();
+                    setState(() => _settledTitle = _titles[index]);
+                    _titleTimer = Timer(const Duration(milliseconds: 900), () {
+                      if (mounted) setState(() => _settledTitle = null);
+                    });
+                  },
+                  children: [
+                    const MainView(),
+                    const MediaView(),
+                    AgentView(chatStore: widget.chatStore),
+                  ],
+                ),
+              ),
+            ]),
+            if (_settledTitle != null)
+              Align(
+                alignment: Alignment.topCenter,
+                key: const ValueKey('settled-page-title'),
+                child: AnimatedOpacity(
+                  opacity: _settledTitle == null ? 0 : 1,
+                  duration: const Duration(milliseconds: 180),
+                  child: Glass(
+                    radius: 18,
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                    child: Text(
+                      _settledTitle!,
+                      style: TextStyle(
+                        color: AppTheme.of(context).text,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       );
 }
 

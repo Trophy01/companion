@@ -906,7 +906,7 @@ class _AgentViewState extends State<AgentView> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('Profile:', style: TextStyle(color: p.dim, fontSize: 12)),
+            Text('Profile:', style: TextStyle(color: p.dim, fontSize: 14)),
             for (final prof in profiles)
               Tap(
                 label: 'Profile $prof',
@@ -992,7 +992,7 @@ class _AgentViewState extends State<AgentView> {
         ),
         if (!enabled) ...[
           const SizedBox(height: 8),
-          Text(disabledReason, style: TextStyle(color: p.warn, fontSize: 12)),
+          Text(disabledReason, style: TextStyle(color: p.warn, fontSize: 14)),
         ],
         const SizedBox(height: 12),
         Expanded(
@@ -1022,7 +1022,7 @@ class _AgentViewState extends State<AgentView> {
                     return Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: p.faint.withValues(alpha: .55),
+                        color: p.faint,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Column(

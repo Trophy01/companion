@@ -16,32 +16,25 @@ class MainView extends StatelessWidget {
           child: Row(
             children: [
               Expanded(
-                flex: 4,
-                child: TopicBuilder('stats', (context, Json d) => SystemCard(data: d)),
-              ),
-              Expanded(
-                flex: 4,
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: TopicBuilder('stats', (context, Json d) => NetworkCard(data: d)),
-                    ),
-                    const SizedBox(height: kGap),
-                    Expanded(
-                      child: TopicBuilder('agents', (context, Json d) => AgentsCard(data: d)),
-                    ),
-                  ],
+                flex: 5,
+                child: TopicBuilder(
+                  'stats',
+                  (context, Json d) => SystemCard(data: d),
                 ),
               ),
+              const SizedBox(width: kGap),
               Expanded(
-                flex: 5,
-                child: TopicBuilder('notifications', (context, Json d) => NotificationsCard(data: d)),
+                flex: 7,
+                child: TopicBuilder(
+                  'notifications',
+                  (context, Json d) => NotificationsCard(data: d),
+                ),
               ),
             ],
           ),
         ),
         const SizedBox(height: kGap),
-        MediaBar(),
+        const MediaBar(),
       ],
     );
   }
@@ -71,39 +64,14 @@ class SystemCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: cpu),
-                    duration: const Duration(milliseconds: 700),
-                    curve: spring,
-                    builder: (context, val, _) => SizedBox(
-                      height: 120,
-                      child: CustomPaint(
-                        size: const Size(120, 120),
-                        painter: _GaugePainter(value: val, color: p.accent),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: memPct),
-                    duration: const Duration(milliseconds: 700),
-                    curve: spring,
-                    builder: (context, val, _) => SizedBox(
-                      height: 120,
-                      child: CustomPaint(
-                        size: const Size(120, 120),
-                        painter: _GaugePainter(value: val, color: p.good),
-                      ),
-                    ),
-                  ),
-                ),
+                Expanded(child: _Gauge(label: 'CPU', value: cpu, color: p.accent)),
+                const SizedBox(width: kGap),
+                Expanded(child: _Gauge(label: 'Memory', value: memPct, color: p.good)),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: kGap),
             _row('Temp', temp != null ? '${temp.toInt()}°C' : '–'),
             _row('Fan', fan != null ? '${fan.toInt()} RPM' : '–'),
             if (battery != null)
@@ -126,6 +94,9 @@ class SystemCard extends StatelessWidget {
             }),
             const SizedBox(height: 8),
             _row('Uptime', _formatUptime(uptime)),
+            _NetworkSummary(data: data),
+            const SizedBox(height: 8),
+            _AgentSummary(),
           ],
         ),
       ),
@@ -148,6 +119,34 @@ class SystemCard extends StatelessWidget {
     final h = seconds ~/ 3600;
     final m = (seconds % 3600) ~/ 60;
     return '$h h $m m';
+  }
+}
+
+class _Gauge extends StatelessWidget {
+  final String label;
+  final double value;
+  final Color color;
+  const _Gauge({required this.label, required this.value, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text(label, style: const TextStyle(fontSize: 14)),
+        const SizedBox(height: 4),
+        AspectRatio(
+          aspectRatio: 1,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: value),
+            duration: const Duration(milliseconds: 700),
+            curve: spring,
+            builder: (context, val, _) => CustomPaint(
+              painter: _GaugePainter(value: val, color: color),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -393,5 +392,84 @@ class NotificationsCard extends StatelessWidget {
     if (diff < 3600) return '${diff ~/ 60}m ago';
     if (diff < 86400) return '${diff ~/ 3600}h ago';
     return '${diff ~/ 86400}d ago';
+  }
+}
+
+class _NetworkSummary extends StatelessWidget {
+  final Json data;
+  const _NetworkSummary({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
+    final net = data['net'] as Map<String, dynamic>?;
+    final down = (net?['down'] as num?)?.toInt() ?? 0;
+    final up = (net?['up'] as num?)?.toInt() ?? 0;
+    final iface = net?['iface'] as String? ?? 'Network';
+    String human(int bytes) {
+      if (bytes < 1024) return '$bytes B/s';
+      if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB/s';
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        children: [
+          Expanded(child: Text(iface, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+          Icon(Icons.arrow_downward, size: 16, color: p.accent),
+          const SizedBox(width: 4),
+          Text(human(down), style: const TextStyle(fontSize: 13)),
+          const SizedBox(width: 10),
+          Icon(Icons.arrow_upward, size: 16, color: p.good),
+          const SizedBox(width: 4),
+          Text(human(up), style: const TextStyle(fontSize: 13)),
+        ],
+      ),
+    );
+  }
+}
+
+class _AgentSummary extends StatelessWidget {
+  const _AgentSummary();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppTheme.of(context);
+    return ValueListenableBuilder<Json>(
+      valueListenable: Pc.instance.topic('agents'),
+      builder: (context, topic, _) {
+        final raw = topic['agents'];
+        final agents = raw is Map
+            ? raw.values.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList()
+            : const <Map<String, dynamic>>[];
+        if (agents.isEmpty) return const SizedBox.shrink();
+        return Wrap(
+          spacing: 12,
+          runSpacing: 6,
+          children: agents.take(5).map((agent) {
+            final label = agent['label'] as String? ?? 'Agent';
+            final status = (agent['status'] as String? ?? 'idle').toLowerCase();
+            final active = status == 'running' || status == 'active';
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  key: ValueKey('agent-status-${agent['id']}'),
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: active ? p.good : p.dim,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(label, style: const TextStyle(fontSize: 14)),
+              ],
+            );
+          }).toList(),
+        );
+      },
+    );
   }
 }
