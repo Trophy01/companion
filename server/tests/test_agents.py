@@ -536,6 +536,53 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reason)
         self.assertEqual(client.base_url, "http://127.0.0.1:8642")
 
+    async def test_api_server_uses_config_extra_key_fallback_and_explicit_false_disables(self):
+        hermes_home = self.base / "configured-extra-key-hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            "      key: local-test-key-123456\n"
+            "      host: 127.0.0.1\n"
+        )
+
+        with patch.dict(os.environ, {}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertIsNotNone(client)
+        self.assertEqual(client.base_url, "http://127.0.0.1:8642")
+
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: false\n"
+            "    extra:\n"
+            "      key: local-test-key-123456\n"
+            "      host: 127.0.0.1\n"
+        )
+        with patch.dict(os.environ, {}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(client)
+        self.assertIn("explicitly false", reason)
+
+    async def test_api_server_config_extra_key_fallback_still_requires_strong_key(self):
+        hermes_home = self.base / "weak-extra-key-hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            "      key: weak\n"
+            "      host: 127.0.0.1\n"
+        )
+        with patch.dict(os.environ, {}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(client)
+        self.assertIn("too weak", reason)
+
     async def test_malformed_api_run_id_is_rejected_before_path_interpolation(self):
         for invalid_run_id in ("../escape", "run/nested", "", "run?query"):
             with self.subTest(run_id=invalid_run_id):

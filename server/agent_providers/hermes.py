@@ -60,6 +60,7 @@ class ApiClient:
         key = os.environ.get("API_SERVER_KEY", values.get("API_SERVER_KEY", ""))
         host = "127.0.0.1"
         port = "8642"
+        configured_key = ""
         config_path = hermes_home / "config.yaml"
         if config_path.exists():
             try:
@@ -68,6 +69,8 @@ class ApiClient:
                 config = yaml.safe_load(config_path.read_text()) or {}
                 platform_config = config.get("platforms", {}).get("api_server", {})
                 extra = platform_config.get("extra", {})
+                if isinstance(extra, dict):
+                    configured_key = extra.get("key", "")
                 if isinstance(extra, dict) and "host" in extra:
                     host = extra["host"]
                 if isinstance(extra, dict) and extra.get("port") is not None:
@@ -95,8 +98,14 @@ class ApiClient:
             except (TypeError, ValueError, OverflowError):
                 pass
         if not key:
+            key = configured_key
+        if not key:
             return None, "Hermes tablet chat is disabled: the PC Hermes API server API_SERVER_KEY is not configured."
-        if len(key) < 16 or key.lower() in {"change-me", "change-me-local-dev", "secret", "test", "password"}:
+        if (
+            not isinstance(key, str)
+            or len(key) < 16
+            or key.lower() in {"change-me", "change-me-local-dev", "secret", "test", "password"}
+        ):
             return None, "Hermes tablet chat is disabled: API_SERVER_KEY is missing or too weak."
         if host not in {"127.0.0.1", "localhost", "::1"}:
             return None, "Hermes tablet chat is disabled: the Hermes API server must be bound to this PC only."
