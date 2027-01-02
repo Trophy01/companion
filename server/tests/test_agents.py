@@ -583,6 +583,108 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(client)
         self.assertIn("too weak", reason)
 
+    async def test_weak_env_or_dotenv_key_falls_back_to_config_extra_key(self):
+        config_key = "config-extra-key-123456"
+        weak_key = "                weak                "
+        for source in ("process-env", "dotenv"):
+            with self.subTest(source=source):
+                hermes_home = self.base / f"weak-{source}-key-hermes"
+                hermes_home.mkdir()
+                (hermes_home / "config.yaml").write_text(
+                    "platforms:\n"
+                    "  api_server:\n"
+                    "    enabled: true\n"
+                    "    extra:\n"
+                    f"      key: {config_key}\n"
+                    "      host: 127.0.0.1\n"
+                )
+                if source == "dotenv":
+                    (hermes_home / ".env").write_text(f"API_SERVER_KEY={weak_key}\n")
+                    env = {}
+                else:
+                    env = {"API_SERVER_KEY": weak_key}
+
+                with patch.dict(os.environ, env, clear=True):
+                    client, reason = hermes.ApiClient.configured(hermes_home)
+                self.assertIsNone(reason)
+                self.assertIsNotNone(client)
+                self.assertEqual(client._key, config_key)
+
+    async def test_api_server_trims_whitespace_for_key_strength_validation(self):
+        hermes_home = self.base / "whitespace-api-key-hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            "      host: 127.0.0.1\n"
+        )
+        padded_valid_key = "  local-test-key-123456  "
+        with patch.dict(os.environ, {"API_SERVER_KEY": padded_valid_key}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertIsNotNone(client)
+        self.assertEqual(client._key, padded_valid_key)
+
+        with patch.dict(os.environ, {"API_SERVER_KEY": "        weak        "}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(client)
+        self.assertIn("too weak", reason)
+
+    async def test_api_server_rejects_upstream_placeholder_secret_shapes(self):
+        hermes_home = self.base / "placeholder-api-key-hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            "      host: 127.0.0.1\n"
+        )
+        for placeholder in (
+            "your_google_ai_studio_key_here",
+            "sk-xxxxxxxxxxxxxxxx",
+            "xxxx xxxx xxxx xxxx",
+        ):
+            with self.subTest(placeholder=placeholder):
+                with patch.dict(os.environ, {"API_SERVER_KEY": placeholder}, clear=True):
+                    client, reason = hermes.ApiClient.configured(hermes_home)
+                self.assertIsNone(client)
+                self.assertIn("too weak", reason)
+
+    async def test_valid_env_key_overrides_config_key_and_explicit_false_still_wins(self):
+        hermes_home = self.base / "env-precedence-api-key-hermes"
+        hermes_home.mkdir()
+        config_key = "config-extra-key-123456"
+        env_key = "process-env-key-987654"
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            f"      key: {config_key}\n"
+            "      host: 127.0.0.1\n"
+        )
+        with patch.dict(os.environ, {"API_SERVER_KEY": env_key}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertIsNotNone(client)
+        self.assertEqual(client._key, env_key)
+
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: false\n"
+            "    extra:\n"
+            f"      key: {config_key}\n"
+            "      host: 127.0.0.1\n"
+        )
+        with patch.dict(os.environ, {"API_SERVER_KEY": env_key}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(client)
+        self.assertIn("explicitly false", reason)
+
     async def test_malformed_api_run_id_is_rejected_before_path_interpolation(self):
         for invalid_run_id in ("../escape", "run/nested", "", "run?query"):
             with self.subTest(run_id=invalid_run_id):

@@ -31,6 +31,36 @@ ACTIVE_WINDOW_SECONDS = 90.0
 MAX_SESSIONS = 15
 MAX_ACTIVITY = 15
 API_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_API_KEY_PLACEHOLDERS = {
+    "*", "**", "***", "changeme", "your_api_key", "your_api_key_here", "your-api-key",
+    "placeholder", "example", "dummy", "null", "none",
+}
+_API_KEY_PLACEHOLDER_PREFIXES = ("sk-", "ghp_", "hf_")
+
+
+def _is_placeholder_api_key(value: str) -> bool:
+    lowered = value.lower()
+    if lowered.startswith("your_") and lowered.endswith("_here"):
+        return True
+    for prefix in _API_KEY_PLACEHOLDER_PREFIXES:
+        if lowered.startswith(prefix):
+            tail = lowered[len(prefix):]
+            if tail and all(char == "x" for char in tail):
+                return True
+    stripped = lowered.replace(" ", "").replace("-", "").replace("_", "")
+    return bool(stripped) and all(char == "x" for char in stripped)
+
+
+def _has_usable_api_key(value: Any) -> bool:
+    """Mirror Hermes' ``has_usable_secret(value, min_length=16)`` guard."""
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    return (
+        len(cleaned) >= 16
+        and cleaned.lower() not in _API_KEY_PLACEHOLDERS
+        and not _is_placeholder_api_key(cleaned)
+    )
 
 
 class ApiUnavailable(RuntimeError):
@@ -57,10 +87,11 @@ class ApiClient:
                     values[key.strip()] = value.strip().strip('"\'')
         except OSError:
             pass
-        key = os.environ.get("API_SERVER_KEY", values.get("API_SERVER_KEY", ""))
+        env_key = os.environ.get("API_SERVER_KEY", values.get("API_SERVER_KEY", ""))
         host = "127.0.0.1"
         port = "8642"
-        configured_key = ""
+        configured_key: Any = ""
+        has_configured_key = False
         config_path = hermes_home / "config.yaml"
         if config_path.exists():
             try:
@@ -71,6 +102,7 @@ class ApiClient:
                 extra = platform_config.get("extra", {})
                 if isinstance(extra, dict):
                     configured_key = extra.get("key", "")
+                    has_configured_key = "key" in extra
                 if isinstance(extra, dict) and "host" in extra:
                     host = extra["host"]
                 if isinstance(extra, dict) and extra.get("port") is not None:
@@ -97,15 +129,12 @@ class ApiClient:
                 port = str(int(env_port))
             except (TypeError, ValueError, OverflowError):
                 pass
-        if not key:
+        key = env_key
+        if not _has_usable_api_key(env_key) and has_configured_key:
             key = configured_key
         if not key:
             return None, "Hermes tablet chat is disabled: the PC Hermes API server API_SERVER_KEY is not configured."
-        if (
-            not isinstance(key, str)
-            or len(key) < 16
-            or key.lower() in {"change-me", "change-me-local-dev", "secret", "test", "password"}
-        ):
+        if not _has_usable_api_key(key):
             return None, "Hermes tablet chat is disabled: API_SERVER_KEY is missing or too weak."
         if host not in {"127.0.0.1", "localhost", "::1"}:
             return None, "Hermes tablet chat is disabled: the Hermes API server must be bound to this PC only."
