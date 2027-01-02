@@ -6,7 +6,9 @@ import sys
 import tempfile
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 
 from agent_providers import antigravity, claude, codex, copilot, hermes, redact_secrets
@@ -473,6 +475,39 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         client = hermes.ApiClient("http://127.0.0.1:8642", "1234567890abcdef", request=unverified_request)
         with self.assertRaisesRegex(hermes.ApiUnavailable, "explicit tool approvals"):
             await client.ensure_safe()
+
+    async def test_http_request_fails_closed_without_following_redirect(self):
+        target_requests = []
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/target")
+                    self.end_headers()
+                    return
+                if self.path == "/target":
+                    target_requests.append(self.path)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"followed":true}')
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            client = hermes.ApiClient(f"http://127.0.0.1:{server.server_port}", "local-test-key-123456")
+            with self.assertRaisesRegex(hermes.ApiUnavailable, "unavailable"):
+                await asyncio.to_thread(client._http_request, "GET", "/redirect")
+            self.assertEqual(target_requests, [])
+        finally:
+            await asyncio.to_thread(server.shutdown)
+            server.server_close()
+            await asyncio.to_thread(thread.join, timeout=2)
 
     async def test_api_server_env_host_overrides_config_and_remote_effective_bind_is_rejected(self):
         hermes_home = self.base / "configured-hermes"

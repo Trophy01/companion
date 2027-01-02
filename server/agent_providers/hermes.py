@@ -67,6 +67,11 @@ class ApiUnavailable(RuntimeError):
     pass
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class ApiClient:
     """PC-local, authenticated Hermes API client. Never falls back to the CLI."""
 
@@ -150,8 +155,12 @@ class ApiClient:
             headers={"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            with opener.open(request, timeout=10) as response:
                 return json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ApiUnavailable("Hermes API server is unavailable") from exc
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             raise ApiUnavailable("Hermes API server is unavailable") from exc
 
