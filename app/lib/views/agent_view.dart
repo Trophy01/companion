@@ -4,32 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/look.dart';
+import '../core/chat_store.dart';
 import '../core/pc.dart';
 import '../ui/kit.dart';
 
 typedef AgentCommandSender = Future<dynamic> Function(String name, Json args);
 
 enum _DetailTab { sessions, activity, chat, ops }
-
-class _ChatEntry {
-  _ChatEntry({
-    required this.jobId,
-    required this.prompt,
-    required this.profile,
-    required this.status,
-    this.sessionId,
-    this.output,
-    this.error,
-  });
-
-  final String jobId;
-  final String prompt;
-  final String profile;
-  final String? sessionId;
-  String status; // running | done | error
-  String? output;
-  String? error;
-}
 
 /// Dashboard and Hermes control view backed by `server/agents.py` (`agents` topic).
 class AgentView extends StatefulWidget {
@@ -38,11 +19,13 @@ class AgentView extends StatefulWidget {
     this.topic,
     this.events,
     this.send,
+    this.chatStore,
   });
 
   final ValueListenable<Json>? topic;
   final Stream<Json>? events;
   final AgentCommandSender? send;
+  final ChatStore? chatStore;
 
   @override
   State<AgentView> createState() => _AgentViewState();
@@ -57,6 +40,7 @@ class _AgentViewState extends State<AgentView> {
   String? _selectedSessionTitle;
   String _selectedSessionProfile = 'default';
   String _chatProfile = 'default';
+  String? _chatSessionId;
   bool _resumeSelectedSession = false;
 
   bool _loadingMessages = false;
@@ -69,68 +53,45 @@ class _AgentViewState extends State<AgentView> {
 
   bool _sendingChat = false;
   final TextEditingController _promptController = TextEditingController();
-  final List<_ChatEntry> _chatEntries = [];
-  StreamSubscription<Json>? _eventSub;
+  late ChatStore _chatStore;
+  bool _ownsChatStore = false;
 
   ValueListenable<Json> get _topic => widget.topic ?? Pc.instance.topic('agents');
-  Stream<Json> get _events => widget.events ?? Pc.instance.events('agents');
   AgentCommandSender get _sender => widget.send ?? Pc.instance.send;
 
   @override
   void initState() {
     super.initState();
-    _eventSub = _events.listen(_handleEvent);
+    _initChatStore();
+  }
+
+  void _initChatStore() {
+    if (widget.chatStore != null) {
+      _chatStore = widget.chatStore!;
+    } else {
+      _ownsChatStore = true;
+      _chatStore = ChatStore(
+        events: widget.events ?? Pc.instance.events('agents'),
+        topic: widget.topic ?? Pc.instance.topic('agents'),
+      );
+    }
   }
 
   @override
   void didUpdateWidget(covariant AgentView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.events != widget.events) {
-      _eventSub?.cancel();
-      _eventSub = _events.listen(_handleEvent);
+    if (oldWidget.chatStore != widget.chatStore || oldWidget.events != widget.events || oldWidget.topic != widget.topic) {
+      if (_ownsChatStore) _chatStore.dispose();
+      _ownsChatStore = false;
+      _initChatStore();
     }
   }
 
   @override
   void dispose() {
-    _eventSub?.cancel();
+    if (_ownsChatStore) _chatStore.dispose();
     _promptController.dispose();
     super.dispose();
-  }
-
-  void _handleEvent(Json event) {
-    if (event['kind'] != 'hermes.chat.result') return;
-    final jobId = _asString(event['job_id']);
-    if (jobId == null) return;
-    final ok = event['ok'] == true;
-    final output = _asString(event['output']);
-    final error = _asString(event['error']);
-    final profile = _asString(event['profile']) ?? 'default';
-    final sessionId = _asString(event['session_id']);
-
-    if (!mounted) return;
-    setState(() {
-      final idx = _chatEntries.indexWhere((e) => e.jobId == jobId);
-      if (idx >= 0) {
-        final entry = _chatEntries[idx];
-        entry.status = ok ? 'done' : 'error';
-        entry.output = output;
-        entry.error = error;
-      } else {
-        _chatEntries.insert(
-          0,
-          _ChatEntry(
-            jobId: jobId,
-            prompt: '(Remote job)',
-            profile: profile,
-            sessionId: sessionId,
-            status: ok ? 'done' : 'error',
-            output: output,
-            error: error,
-          ),
-        );
-      }
-    });
   }
 
   Future<dynamic> _call(String name, [Json args = const {}]) async {
@@ -230,7 +191,9 @@ class _AgentViewState extends State<AgentView> {
       'prompt': prompt,
       'profile': _chatProfile,
       if (_resumeSelectedSession && _selectedAgent == 'hermes' && _selectedSessionId != null)
-        'session_id': _selectedSessionId,
+        'session_id': _selectedSessionId
+      else if (_chatSessionId != null)
+        'session_id': _chatSessionId,
     };
     final result = await _call('agents.hermes.chat', args);
     if (!mounted) return;
@@ -240,15 +203,12 @@ class _AgentViewState extends State<AgentView> {
       final jobId = _asString(map['job_id']);
       if (jobId != null) {
         _promptController.clear();
-        _chatEntries.insert(
-          0,
-          _ChatEntry(
-            jobId: jobId,
-            prompt: prompt,
-            profile: _asString(map['profile']) ?? _chatProfile,
-            sessionId: _asString(map['session_id']),
-            status: 'running',
-          ),
+        _chatSessionId = _asString(map['session_id']) ?? _chatSessionId;
+        _chatStore.addRunning(
+          jobId: jobId,
+          prompt: prompt,
+          profile: _asString(map['profile']) ?? _chatProfile,
+          sessionId: _asString(map['session_id']),
         );
       }
     });
@@ -339,7 +299,7 @@ class _AgentViewState extends State<AgentView> {
               const SizedBox(width: kGap),
               Expanded(
                 flex: 8,
-                child: _buildDetail(context, activeId, selected, pendingJobs),
+                child: _buildDetail(context, activeId, selected, pendingJobs, _asMap(snapshot['hermes_chat'])),
               ),
             ],
           );
@@ -621,6 +581,7 @@ class _AgentViewState extends State<AgentView> {
     String agentId,
     Json data,
     List<Json> pendingJobs,
+    Json chatGate,
   ) {
     final p = AppTheme.of(context);
     final label = _asString(data['label']) ?? agentId;
@@ -703,7 +664,9 @@ class _AgentViewState extends State<AgentView> {
                   ? _buildTranscript(context, agentId)
                   : _buildSessions(context, agentId, _asList(data['sessions'])),
               _DetailTab.activity => _buildActivity(context, _asList(data['recent_activity'])),
-              _DetailTab.chat => _buildHermesChat(context, data, pendingJobs),
+              _DetailTab.chat => _buildHermesChat(context, data, pendingJobs,
+                  enabled: chatGate['enabled'] == true,
+                  disabledReason: _asString(chatGate['reason']) ?? 'Safe Hermes approvals are unavailable.'),
               _DetailTab.ops => _buildHermesOps(context, data),
             },
           ),
@@ -925,7 +888,8 @@ class _AgentViewState extends State<AgentView> {
     );
   }
 
-  Widget _buildHermesChat(BuildContext context, Json hermesData, List<Json> pendingJobs) {
+  Widget _buildHermesChat(BuildContext context, Json hermesData, List<Json> pendingJobs,
+      {required bool enabled, required String disabledReason}) {
     final p = AppTheme.of(context);
     final profiles = _asList(hermesData['profiles'])
         .map((e) => _asString(e['name']))
@@ -993,7 +957,8 @@ class _AgentViewState extends State<AgentView> {
                 maxLines: 2,
                 minLines: 1,
                 style: TextStyle(color: p.text, fontSize: 14),
-                onSubmitted: (_) => _sendHermesChat(),
+                enabled: enabled,
+                onSubmitted: enabled ? (_) => _sendHermesChat() : null,
                 decoration: InputDecoration(
                   hintText: 'Ask Hermes…',
                   hintStyle: TextStyle(color: p.dim),
@@ -1010,7 +975,7 @@ class _AgentViewState extends State<AgentView> {
             const SizedBox(width: 8),
             Tap(
               label: 'Send prompt',
-              onTap: _sendingChat ? null : _sendHermesChat,
+              onTap: !enabled || _sendingChat ? null : _sendHermesChat,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 decoration: BoxDecoration(
@@ -1025,9 +990,17 @@ class _AgentViewState extends State<AgentView> {
             ),
           ],
         ),
+        if (!enabled) ...[
+          const SizedBox(height: 8),
+          Text(disabledReason, style: TextStyle(color: p.warn, fontSize: 12)),
+        ],
         const SizedBox(height: 12),
         Expanded(
-          child: _chatEntries.isEmpty
+          child: ListenableBuilder(
+            listenable: _chatStore,
+            builder: (context, _) {
+              final entries = _chatStore.entries;
+              return entries.isEmpty
               ? Center(
                   child: Text(
                     pendingJobs.isEmpty
@@ -1037,10 +1010,10 @@ class _AgentViewState extends State<AgentView> {
                   ),
                 )
               : ListView.separated(
-                  itemCount: _chatEntries.length,
+                  itemCount: entries.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
-                    final entry = _chatEntries[index];
+                    final entry = entries[index];
                     final statusColor = switch (entry.status) {
                       'done' => p.good,
                       'error' => p.bad,
@@ -1141,7 +1114,9 @@ class _AgentViewState extends State<AgentView> {
                       ),
                     );
                   },
-                ),
+                );
+            },
+          ),
         ),
       ],
     );

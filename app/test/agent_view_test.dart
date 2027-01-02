@@ -106,6 +106,7 @@ Json _sampleSnapshot({bool hermesPaused = false, List<Json> pendingJobs = const 
       },
       'recent_activity': const [],
       'pending_jobs': pendingJobs,
+      'hermes_chat': {'enabled': true, 'reason': null},
     };
 
 Future<void> _pumpView(

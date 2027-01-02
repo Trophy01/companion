@@ -6,6 +6,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'core/look.dart';
 import 'core/pc.dart';
+import 'core/chat_store.dart';
 import 'ui/connection_notice.dart';
 import 'ui/kit.dart';
 import 'views/agent_view.dart';
@@ -30,11 +31,13 @@ class CompanionApp extends StatefulWidget {
 class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver {
   final _wallpaper = WallpaperStore();
   final _pages = PageController();
+  late final ChatStore _chatStore;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _chatStore = ChatStore(events: Pc.instance.events('agents'), topic: Pc.instance.topic('agents'));
     _enterFullscreen();
   }
 
@@ -62,6 +65,7 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _wallpaper.dispose();
+    _chatStore.dispose();
     _pages.dispose();
     super.dispose();
   }
@@ -93,7 +97,7 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
                       backgroundColor: Color(0xFF202329),
                     ),
                   ),
-                  home: Shell(pages: _pages),
+                  home: Shell(pages: _pages, chatStore: _chatStore),
                 ),
               ),
             ),
@@ -103,8 +107,9 @@ class _CompanionAppState extends State<CompanionApp> with WidgetsBindingObserver
 }
 
 class Shell extends StatelessWidget {
-  const Shell({super.key, required this.pages});
+  const Shell({super.key, required this.pages, required this.chatStore});
   final PageController pages;
+  final ChatStore chatStore;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -121,7 +126,7 @@ class Shell extends StatelessWidget {
                   child: switch (Pc.instance.status) {
                     PcStatus.loading => const SizedBox.expand(),
                     PcStatus.unpaired => const PairingView(),
-                    _ => _Home(key: const ValueKey('home'), pages: pages),
+                    _ => _Home(key: const ValueKey('home'), pages: pages, chatStore: chatStore),
                   },
                 ),
                 if (Pc.instance.status == PcStatus.connecting ||
@@ -177,8 +182,9 @@ class _Wallpaper extends StatelessWidget {
 }
 
 class _Home extends StatelessWidget {
-  const _Home({super.key, required this.pages});
+  const _Home({super.key, required this.pages, required this.chatStore});
   final PageController pages;
+  final ChatStore chatStore;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -196,7 +202,7 @@ class _Home extends StatelessWidget {
             child: PageView(
               controller: pages,
               clipBehavior: Clip.none,
-              children: const [MainView(), MediaView(), AgentView()],
+              children: [const MainView(), const MediaView(), AgentView(chatStore: chatStore)],
             ),
           ),
         ]),
