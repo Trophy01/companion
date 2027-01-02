@@ -6,12 +6,17 @@ class VolumeCommandQueue {
     required Future<void> Function(int value) send,
     required bool Function() isOnline,
     this.interval = const Duration(milliseconds: 250),
+    DateTime Function()? now,
+    this.staleTimeout = const Duration(seconds: 10),
   })  : _send = send,
-        _isOnline = isOnline;
+        _isOnline = isOnline,
+        _now = now ?? DateTime.now;
 
   final Future<void> Function(int value) _send;
   final bool Function() _isOnline;
   final Duration interval;
+  final Duration staleTimeout;
+  final DateTime Function() _now;
 
   Timer? _cadenceTimer;
   int? _pendingValue;
@@ -20,6 +25,7 @@ class VolumeCommandQueue {
   int? _inFlightValue;
   bool _inFlightReleased = false;
   bool _disposed = false;
+  DateTime? _releasedAt;
 
   /// Keeps only the latest intermediate value and dispatches at the cadence.
   void update(int value) {
@@ -34,6 +40,7 @@ class VolumeCommandQueue {
     if (_disposed) return;
     _pendingValue = value;
     _pendingReleased = true;
+    _releasedAt = _now();
     _drain();
   }
 
@@ -49,6 +56,13 @@ class VolumeCommandQueue {
         _pendingReleased = true;
       }
       return;
+    } else {
+      if (_releasedAt != null &&
+          _now().difference(_releasedAt!) >= staleTimeout) {
+        _pendingValue = null;
+        _pendingReleased = false;
+        _releasedAt = null;
+      }
     }
     _drain();
   }

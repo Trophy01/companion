@@ -108,7 +108,8 @@ def _create_hermes_fixture(root: Path, now: float) -> None:
         CREATE TABLE session_model_usage (
             session_id TEXT, model TEXT, billing_provider TEXT, api_call_count INTEGER,
             input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
-            cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL, actual_cost_usd REAL
+            cache_write_tokens INTEGER, reasoning_tokens INTEGER,
+            estimated_cost_usd REAL, actual_cost_usd REAL
         )
     """)
     con.execute(
@@ -961,6 +962,146 @@ class AgentsModuleTests(unittest.IsolatedAsyncioTestCase):
         task = self.mod._job_tasks[job_id]
         self.assertFalse(task.done())
         await self.mod.shutdown()
+
+    async def test_env_host_port_only_overlay_when_env_key_is_usable(self):
+        hermes_home = self.base / "env-overlay-hermes"
+        hermes_home.mkdir()
+        config_key = "config-extra-key-123456"
+        env_key = "process-env-key-987654"
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            f"      key: {config_key}\n"
+            "      host: 0.0.0.0\n"
+            "      port: 9555\n"
+        )
+
+        with patch.dict(os.environ, {
+            "API_SERVER_KEY": "weak",
+            "API_SERVER_HOST": "127.0.0.1",
+            "API_SERVER_PORT": "8642",
+        }, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(client)
+        self.assertIn("bound to this PC only", reason)
+
+        with patch.dict(os.environ, {
+            "API_SERVER_KEY": env_key,
+            "API_SERVER_HOST": "127.0.0.1",
+            "API_SERVER_PORT": "8642",
+        }, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://127.0.0.1:8642")
+        self.assertEqual(client._key, env_key)
+
+        with patch.dict(os.environ, {}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://0.0.0.0:9555")
+        self.assertIsNone(client)
+
+        with patch.dict(os.environ, {
+            "API_SERVER_KEY": "local-test-key-123456",
+            "API_SERVER_HOST": "127.0.0.1",
+            "API_SERVER_PORT": "8642",
+        }, clear=False):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://127.0.0.1:8642")
+
+    async def test_weak_env_key_does_not_overlay_remote_config_host(self):
+        hermes_home = self.base / "weak-env-no-overlay-hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            "      key: config-extra-key-123456\n"
+            "      host: 0.0.0.0\n"
+            "      port: 9555\n"
+        )
+
+        for env in (
+            {"API_SERVER_KEY": "weak", "API_SERVER_HOST": "127.0.0.1", "API_SERVER_PORT": "8642"},
+            {"API_SERVER_HOST": "127.0.0.1", "API_SERVER_PORT": "8642"},
+        ):
+            with self.subTest(env=env):
+                with patch.dict(os.environ, env, clear=True):
+                    client, reason = hermes.ApiClient.configured(hermes_home)
+                self.assertIsNone(client)
+                self.assertIn("bound to this PC only", reason)
+
+    async def test_usable_env_key_overlays_config_host_port_and_key(self):
+        hermes_home = self.base / "usable-env-overlay-hermes"
+        hermes_home.mkdir()
+        env_key = "process-env-key-987654"
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            "      key: config-extra-key-123456\n"
+            "      host: 0.0.0.0\n"
+            "      port: 9555\n"
+        )
+        with patch.dict(os.environ, {
+            "API_SERVER_KEY": env_key,
+            "API_SERVER_HOST": "127.0.0.1",
+            "API_SERVER_PORT": "8642",
+        }, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://127.0.0.1:8642")
+        self.assertEqual(client._key, env_key)
+
+    async def test_config_key_fallback_uses_config_host_and_port(self):
+        hermes_home = self.base / "config-fallback-overlay-hermes"
+        hermes_home.mkdir()
+        config_key = "config-extra-key-123456"
+        (hermes_home / "config.yaml").write_text(
+            "platforms:\n"
+            "  api_server:\n"
+            "    enabled: true\n"
+            "    extra:\n"
+            f"      key: {config_key}\n"
+            "      host: localhost\n"
+            "      port: 9555\n"
+        )
+        with patch.dict(os.environ, {"API_SERVER_KEY": "weak", "API_SERVER_HOST": "127.0.0.1", "API_SERVER_PORT": "8642"}, clear=True):
+            client, reason = hermes.ApiClient.configured(hermes_home)
+        self.assertIsNone(reason)
+        self.assertEqual(client.base_url, "http://localhost:9555")
+        self.assertEqual(client._key, config_key)
+
+    async def test_cron_attention_ages_failures_and_respects_last_success(self):
+        from agent_providers import hermes
+
+        ex_db = self.base / "hermes" / "cron" / "executions.db"
+        con = sqlite3.connect(ex_db)
+        con.execute(
+            "INSERT INTO executions VALUES (?,?,?,?,?,?,?,?,?)",
+            ("old-failed", "daily-summary", "cron", "failed", str(time.time() - 100 * 86400), str(time.time() - 100 * 86400), str(time.time() - 100 * 86400), "old", None),
+        )
+        con.commit()
+        con.close()
+
+        cron = hermes._read_cron([("default", self.base / "hermes")])
+        self.assertEqual(cron["failed_runs"], 1)
+
+        con = sqlite3.connect(ex_db)
+        con.execute(
+            "INSERT INTO executions VALUES (?,?,?,?,?,?,?,?,?)",
+            ("recent-success", "daily-summary", "cron", "succeeded", str(time.time() - 5), str(time.time() - 5), str(time.time() - 5), None, None),
+        )
+        con.commit()
+        con.close()
+
+        cron = hermes._read_cron([("default", self.base / "hermes")])
+        self.assertEqual(cron["failed_runs"], 0)
 
 
 if __name__ == "__main__":

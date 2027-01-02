@@ -58,7 +58,7 @@ class MediaView extends StatelessWidget {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      AlbumArt(url: artUrl, size: 300, radius: 12),
+                      AlbumArt(url: artUrl, size: 320, radius: 12, disc: true, isPlaying: status == 'Playing'),
                       const SizedBox(width: 24),
                       Expanded(
                         child: Column(
@@ -73,6 +73,7 @@ class MediaView extends StatelessWidget {
                               position: position?.toDouble(),
                               canSeek: canSeek,
                               status: status,
+                              hasPlayer: name != null,
                               onSeek: (pos) => runCommand(context, 'media.seek', args: {'position': pos}),
                               onPlayPause: () => runCommand(context, 'media.play_pause', args: {'player': name}),
                               onPrevious: () => runCommand(context, 'media.previous', args: {'player': name}),
@@ -91,112 +92,89 @@ class MediaView extends StatelessWidget {
         const SizedBox(width: kGap),
         Expanded(
           flex: 4,
-          child: Column(
-            children: [
-              Expanded(
-                child: TopicBuilder('audio', (context, Json d) {
-                  final volume = (d['volume'] as num?)?.toInt() ?? 0;
-                  final outputs = (d['outputs'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
-                  final defaultOutput = d['default'] as String?;
+          child: TopicBuilder('audio', (context, Json d) {
+            final volume = (d['volume'] as num?)?.toInt() ?? 0;
+            final outputs = (d['outputs'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+            final defaultOutput = d['default'] as String?;
+            final apps = (d['apps'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
 
-                  return Glass(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        Text('Output', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 8),
-                        VolumeSlider(
-                          value: volume,
-                          topicRevision: d,
-                          onChanged: (v) => sendVolumeCommand(
-                            context,
-                            'audio.set_volume',
-                            {'volume': v},
-                          ),
+            return Glass(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Audio', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  VolumeSlider(
+                    value: volume,
+                    topicRevision: d,
+                    onChanged: (v) => sendVolumeCommand(context, 'audio.set_volume', {'volume': v}),
+                  ),
+                  const SizedBox(height: 8),
+                  Text('Outputs', style: TextStyle(fontSize: 14, color: AppTheme.of(context).dim)),
+                  ...outputs.map((o) {
+                    final oName = o['name'] as String?;
+                    final oLabel = o['label'] as String? ?? oName ?? '';
+                    final isDefault = oName == defaultOutput;
+                    return Tap(
+                      onTap: isDefault ? null : () => runCommand(context, 'audio.set_output', args: {'output': oName}),
+                      child: Container(
+                        height: 40,
+                        alignment: Alignment.centerLeft,
+                        child: Row(
+                          children: [
+                            Icon(isDefault ? Icons.check_circle : Icons.circle_outlined, size: 18, color: isDefault ? AppTheme.of(context).good : AppTheme.of(context).dim),
+                            const SizedBox(width: 8),
+                            Expanded(child: Text(oLabel, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                          ],
                         ),
-                        const SizedBox(height: 16),
-                        Expanded(
-                          child: ListView(
-                            children: outputs.map((o) {
-                              final oName = o['name'] as String?;
-                              final oLabel = o['label'] as String? ?? oName ?? '';
-                              final isDefault = oName == defaultOutput;
-                              return Tap(
-                                onTap: isDefault ? null : () => runCommand(context, 'audio.set_output', args: {'output': oName}),
+                      ),
+                    );
+                  }),
+                  const Divider(height: 12),
+                  const Text('Apps', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  Expanded(
+                    child: apps.isEmpty
+                        ? Text('No apps are playing sound', style: TextStyle(color: AppTheme.of(context).dim))
+                        : ListView(
+                            children: apps.map((app) {
+                              final id = app['id'] as int?;
+                              final name = app['name'] as String? ?? 'Unknown';
+                              final vol = (app['volume'] as num?)?.toInt() ?? 0;
+                              final muted = app['muted'] as bool? ?? false;
+                              return SizedBox(
+                                height: 48,
                                 child: Row(
                                   children: [
-                                    Icon(isDefault ? Icons.check_circle : Icons.circle_outlined, color: isDefault ? AppTheme.of(context).good : AppTheme.of(context).dim),
-                                    const SizedBox(width: 8),
-                                    Text(oLabel),
+                                    Expanded(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                    Tap(
+                                      onTap: () => runCommand(context, 'audio.set_app_mute', args: {'id': id, 'muted': !muted}),
+                                      child: SizedBox(
+                                        width: 48,
+                                        height: 48,
+                                        child: Icon(muted ? Icons.volume_off : Icons.volume_up, color: muted ? AppTheme.of(context).bad : AppTheme.of(context).text),
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      width: 120,
+                                      child: VolumeSlider(
+                                        key: ValueKey('app-volume-${id ?? name}'),
+                                        value: vol,
+                                        topicRevision: d,
+                                        onChanged: (v) => sendVolumeCommand(context, 'audio.set_app_volume', {'id': id, 'volume': v}),
+                                      ),
+                                    ),
                                   ],
                                 ),
                               );
                             }).toList(),
                           ),
-                        ),
-                      ],
-                    ),
-                  );
-                }),
+                  ),
+                ],
               ),
-              const SizedBox(height: kGap),
-              Expanded(
-                child: TopicBuilder('audio', (context, Json d) {
-                  final apps = (d['apps'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
-                  return Glass(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Apps', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 8),
-                        if (apps.isEmpty)
-                          Text('No apps are playing sound', style: TextStyle(color: AppTheme.of(context).dim))
-                        else
-                          Expanded(
-                            child: ListView(
-                              children: apps.map((app) {
-                                final id = app['id'] as int?;
-                                final name = app['name'] as String? ?? 'Unknown';
-                                final vol = (app['volume'] as num?)?.toInt() ?? 0;
-                                final muted = app['muted'] as bool? ?? false;
-                                return Column(
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(child: Text(name)),
-                                        Tap(
-                                          onTap: () => runCommand(context, 'audio.set_app_mute', args: {'id': id, 'muted': !muted}),
-                                          child: Icon(muted ? Icons.volume_off : Icons.volume_up, color: muted ? AppTheme.of(context).bad : AppTheme.of(context).text),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: VolumeSlider(
-                                            key: ValueKey('app-volume-${id ?? name}'),
-                                            value: vol,
-                                            topicRevision: d,
-                                            onChanged: (v) => sendVolumeCommand(
-                                              context,
-                                              'audio.set_app_volume',
-                                              {'id': id, 'volume': v},
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const Divider(height: 1),
-                                  ],
-                                );
-                              }).toList(),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                }),
-              ),
-            ],
-          ),
+            );
+          }),
         ),
       ],
     );
@@ -212,6 +190,7 @@ class SeekBarWidget extends StatefulWidget {
   final VoidCallback onPlayPause;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
+  final bool hasPlayer;
 
   const SeekBarWidget({
     super.key,
@@ -223,6 +202,7 @@ class SeekBarWidget extends StatefulWidget {
     required this.onPlayPause,
     required this.onPrevious,
     required this.onNext,
+    this.hasPlayer = true,
   });
 
   @override
@@ -259,7 +239,7 @@ class _SeekBarWidgetState extends State<SeekBarWidget> {
   }
 
   void _updatePosition() {
-    if (widget.position != null) {
+    if (!_isDragging && widget.position != null) {
       _localPos = widget.position!;
     }
   }
@@ -295,8 +275,8 @@ class _SeekBarWidgetState extends State<SeekBarWidget> {
   @override
   Widget build(BuildContext context) {
     final p = AppTheme.of(context);
-    final isDisabled = !widget.canSeek || widget.length == null;
-    final displayPos = _isDragging ? _localPos : (_localPos);
+    final isSeekDisabled = !widget.canSeek || widget.length == null;
+    final displayPos = _isDragging ? _localPos : _localPos;
     final maxLen = widget.length ?? 0;
     final value = maxLen > 0 ? displayPos / maxLen : 0.0;
 
@@ -312,7 +292,7 @@ class _SeekBarWidgetState extends State<SeekBarWidget> {
         ),
         Slider(
           value: value.clamp(0.0, 1.0).toDouble(),
-          onChanged: isDisabled ? null : (v) {
+          onChanged: isSeekDisabled ? null : (v) {
             setState(() {
               _isDragging = true;
               _localPos = v * maxLen;
@@ -333,22 +313,22 @@ class _SeekBarWidgetState extends State<SeekBarWidget> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Tap(
-              onTap: isDisabled ? null : widget.onPrevious,
-              child: Icon(Icons.skip_previous, size: 48, color: isDisabled ? p.dim : p.text),
+              onTap: widget.hasPlayer ? widget.onPrevious : null,
+              child: Icon(Icons.skip_previous, size: 48, color: widget.hasPlayer ? p.text : p.dim),
             ),
             const SizedBox(width: 32),
             Tap(
-              onTap: isDisabled ? null : widget.onPlayPause,
+              onTap: widget.hasPlayer ? widget.onPlayPause : null,
               child: Icon(
                 widget.status == 'Playing' ? Icons.pause : Icons.play_arrow,
                 size: 64,
-                color: isDisabled ? p.dim : p.accent,
+                color: widget.hasPlayer ? p.accent : p.dim,
               ),
             ),
             const SizedBox(width: 32),
             Tap(
-              onTap: isDisabled ? null : widget.onNext,
-              child: Icon(Icons.skip_next, size: 48, color: isDisabled ? p.dim : p.text),
+              onTap: widget.hasPlayer ? widget.onNext : null,
+              child: Icon(Icons.skip_next, size: 48, color: widget.hasPlayer ? p.text : p.dim),
             ),
           ],
         ),

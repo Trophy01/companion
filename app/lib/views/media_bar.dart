@@ -30,14 +30,36 @@ class AlbumArt extends StatefulWidget {
   final String? url;
   final double size;
   final double radius;
+  final bool disc;
+  final bool isPlaying;
 
-  const AlbumArt({super.key, required this.url, required this.size, this.radius = 18});
+  const AlbumArt({
+    super.key,
+    required this.url,
+    required this.size,
+    this.radius = 18,
+    this.disc = false,
+    this.isPlaying = false,
+  });
 
   @override
   State<AlbumArt> createState() => _AlbumArtState();
 }
 
-class _AlbumArtState extends State<AlbumArt> {
+class _AlbumArtState extends State<AlbumArt> with SingleTickerProviderStateMixin {
+  late final AnimationController _rotation;
+
+  @override
+  void initState() {
+    super.initState();
+    _rotation = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 12),
+    )..repeat();
+    if (!widget.isPlaying) _rotation.stop();
+    _loadImage(widget.url);
+  }
+
   Uint8List? _bytes;
   bool _error = false;
   String? _currentUrl;
@@ -48,6 +70,13 @@ class _AlbumArtState extends State<AlbumArt> {
     super.didUpdateWidget(oldWidget);
     if (widget.url != oldWidget.url) {
       _loadImage(widget.url);
+    }
+    if (widget.isPlaying != oldWidget.isPlaying || widget.disc != oldWidget.disc) {
+      if (widget.disc && widget.isPlaying) {
+        if (!_rotation.isAnimating) _rotation.repeat();
+      } else {
+        _rotation.stop();
+      }
     }
   }
 
@@ -74,6 +103,7 @@ class _AlbumArtState extends State<AlbumArt> {
   void dispose() {
     _currentUrl = null;
     _fadeTimer?.cancel();
+    _rotation.dispose();
     super.dispose();
   }
 
@@ -81,30 +111,63 @@ class _AlbumArtState extends State<AlbumArt> {
   Widget build(BuildContext context) {
     final p = AppTheme.of(context);
     final hasImage = _bytes != null && !_error;
+    final art = hasImage
+        ? ClipOval(
+            key: ValueKey<int>(_bytes.hashCode),
+            child: Image.memory(
+              _bytes!,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              cacheWidth: 600,
+            ),
+          )
+        : Container(
+            key: const ValueKey<String>('empty'),
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                colors: [Color(0xFF343941), Color(0xFF111318)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            child: Icon(Icons.music_note, color: p.faint, size: widget.size * 0.42),
+          );
+
     return SizedBox(
       width: widget.size,
       height: widget.size,
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 500),
-        child: hasImage
-            ? ClipRRect(
-                key: ValueKey<int>(_bytes.hashCode),
-                borderRadius: BorderRadius.circular(widget.radius),
-                child: Image.memory(
-                  _bytes!,
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                  cacheWidth: 600,
+      child: RotationTransition(
+        turns: _rotation,
+        child: widget.disc
+            ? Container(
+                padding: EdgeInsets.all(widget.size * 0.055),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: const Color(0xFF090A0C),
+                  border: Border.all(color: p.faint, width: 1),
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    AnimatedSwitcher(duration: const Duration(milliseconds: 500), child: art),
+                    IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          width: widget.size * 0.12,
+                          height: widget.size * 0.12,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: p.surface,
+                            border: Border.all(color: p.text, width: 1),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               )
-            : Container(
-                key: const ValueKey<String>('empty'),
-                decoration: BoxDecoration(
-                  color: p.surface,
-                  borderRadius: BorderRadius.circular(widget.radius),
-                ),
-                child: Icon(Icons.music_note, color: p.faint, size: widget.size * 0.5),
-              ),
+            : AnimatedSwitcher(duration: const Duration(milliseconds: 500), child: art),
       ),
     );
   }
@@ -130,6 +193,7 @@ class MediaBar extends StatelessWidget {
       final artist = (player['artist'] as String?) ?? '';
       final artUrl = player['art_url'] as String?;
       final hasPlayer = activeName != null && activeName.isNotEmpty;
+      final status = player['status'] as String?;
 
       return TopicBuilder('audio', (context, Json a) {
         final volume = (a['volume'] as num?)?.toInt() ?? 0;
@@ -141,42 +205,63 @@ class MediaBar extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Row(
             children: [
-              AlbumArt(url: artUrl, size: 76),
-              const SizedBox(width: kGap),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
+                flex: 4,
+                child: Row(
                   children: [
-                    Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
-                    Text(artist, style: const TextStyle(fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    AlbumArt(
+                      url: artUrl,
+                      size: 76,
+                      disc: true,
+                      isPlaying: status == 'Playing',
+                    ),
+                    const SizedBox(width: kGap),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+                          Text(artist, style: const TextStyle(fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(width: kGap),
-              _MediaControls(hasPlayer: hasPlayer),
-              const SizedBox(width: kGap),
-              Tap(
-                onTap: () => runCommand(context, 'audio.set_mute', args: {'muted': !muted}),
-                child: Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: muted ? p.accent : p.surface),
-                  child: Icon(muted ? Icons.volume_off : Icons.volume_up, color: muted ? p.onAccent : p.text),
+              _MediaControls(hasPlayer: hasPlayer, status: status),
+              Expanded(
+                flex: 4,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Tap(
+                      onTap: () => runCommand(context, 'audio.set_mute', args: {'muted': !muted}),
+                      child: Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(shape: BoxShape.circle, color: muted ? p.accent : p.surface),
+                        child: Icon(muted ? Icons.volume_off : Icons.volume_up, color: muted ? p.onAccent : p.text),
+                      ),
+                    ),
+                    const SizedBox(width: kGap),
+                    SizedBox(
+                      width: 260,
+                      child: VolumeSlider(
+                        value: volume,
+                        topicRevision: a,
+                        onChanged: (v) => sendVolumeCommand(
+                          context,
+                          'audio.set_volume',
+                          {'volume': v},
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: kGap),
+                    _OutputSelector(outputs: outputs, defaultOutput: defaultOutput),
+                  ],
                 ),
               ),
-              const SizedBox(width: kGap),
-              VolumeSlider(
-                value: volume,
-                topicRevision: a,
-                onChanged: (v) => sendVolumeCommand(
-                  context,
-                  'audio.set_volume',
-                  {'volume': v},
-                ),
-              ),
-              const SizedBox(width: kGap),
-              _OutputSelector(outputs: outputs, defaultOutput: defaultOutput),
             ],
           ),
         );
@@ -187,7 +272,8 @@ class MediaBar extends StatelessWidget {
 
 class _MediaControls extends StatelessWidget {
   final bool hasPlayer;
-  const _MediaControls({required this.hasPlayer});
+  final String? status;
+  const _MediaControls({required this.hasPlayer, required this.status});
 
   @override
   Widget build(BuildContext context) {
@@ -205,7 +291,7 @@ class _MediaControls extends StatelessWidget {
             width: 60,
             height: 48,
             decoration: BoxDecoration(color: AppTheme.of(context).accent, borderRadius: BorderRadius.circular(24)),
-            child: Icon(Icons.play_arrow, color: AppTheme.of(context).onAccent),
+            child: Icon(status == 'Playing' ? Icons.pause : Icons.play_arrow, color: AppTheme.of(context).onAccent),
           ),
         ),
         const SizedBox(width: 8),

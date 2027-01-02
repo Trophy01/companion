@@ -154,8 +154,8 @@ class Pc extends ChangeNotifier {
       return;
     }
     _ws = ws;
-    // Checks for a suspended laptop or lost Wi-Fi about every 30 seconds.
-    ws.pingInterval = const Duration(seconds: 30);
+    // Checks for a suspended laptop or lost Wi-Fi about every 10 seconds.
+    ws.pingInterval = const Duration(seconds: 10);
     ws.listen(
       (data) {
         if (gen == _generation && data is String) _receive(data);

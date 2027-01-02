@@ -225,4 +225,27 @@ void main() {
       expect(sent, [1]);
     },
   );
+
+  testWidgets(
+    'stale offline release is discarded after ten seconds',
+    (tester) async {
+      var online = false;
+      var now = DateTime(2027, 1, 1);
+      final sent = <int>[];
+      final queue = VolumeCommandQueue(
+        send: (value) async => sent.add(value),
+        isOnline: () => online,
+        now: () => now,
+      );
+
+      queue.release(42);
+      now = now.add(const Duration(seconds: 11));
+      online = true;
+      queue.connectionChanged();
+      await tester.pump();
+
+      expect(sent, isEmpty);
+      queue.dispose();
+    },
+  );
 }

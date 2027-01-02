@@ -125,17 +125,18 @@ class ApiClient:
                         return None, "Hermes tablet chat is disabled: platforms.api_server.enabled is explicitly false."
             except Exception:
                 return None, "Hermes tablet chat is disabled: the effective Hermes API bind address could not be verified."
-        env_host = os.environ.get("API_SERVER_HOST", values.get("API_SERVER_HOST", ""))
-        if env_host:
-            host = env_host
-        env_port = os.environ.get("API_SERVER_PORT", values.get("API_SERVER_PORT", ""))
-        if env_port:
-            try:
-                port = str(int(env_port))
-            except (TypeError, ValueError, OverflowError):
-                pass
         key = env_key
-        if not _has_usable_api_key(env_key) and has_configured_key:
+        if _has_usable_api_key(env_key):
+            env_host = os.environ.get("API_SERVER_HOST", values.get("API_SERVER_HOST", ""))
+            if env_host:
+                host = env_host
+            env_port = os.environ.get("API_SERVER_PORT", values.get("API_SERVER_PORT", ""))
+            if env_port:
+                try:
+                    port = str(int(env_port))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        elif has_configured_key:
             key = configured_key
         if not key:
             return None, "Hermes tablet chat is disabled: the PC Hermes API server API_SERVER_KEY is not configured."
@@ -368,12 +369,31 @@ def _read_cron(profiles: list[tuple[str, Path]]) -> dict[str, Any]:
                 )
                 rows = con.execute(
                     "SELECT id, job_id, source, status, claimed_at, started_at, finished_at, error, delivery_outcome "
-                    "FROM executions ORDER BY COALESCE(started_at, claimed_at) DESC LIMIT 10"
+                    "FROM executions ORDER BY COALESCE(finished_at, started_at, claimed_at) DESC LIMIT 500"
                 ).fetchall()
+                normalized = [dict(r) for r in rows]
+                now = time.time()
+                success_statuses = {"completed", "succeeded", "success", "done", "ok"}
+                failure_statuses = {"failed", "missed"}
+                latest_success = 0.0
+                for row in normalized:
+                    status = str(row.get("status") or "").lower()
+                    if status in success_statuses:
+                        stamp = parse_ts(row.get("finished_at") or row.get("started_at") or row.get("claimed_at"))
+                        if stamp is not None:
+                            latest_success = max(latest_success, stamp)
+                failed_runs = 0
+                for row in normalized:
+                    status = str(row.get("status") or "").lower()
+                    if status not in failure_statuses:
+                        continue
+                    stamp = parse_ts(row.get("finished_at") or row.get("started_at") or row.get("claimed_at"))
+                    if stamp is not None and stamp >= now - 86400 and stamp > latest_success:
+                        failed_runs += 1
                 return (
                     safe_int(counts.get("running")) + safe_int(counts.get("claimed")),
-                    safe_int(counts.get("failed")) + safe_int(counts.get("missed")),
-                    [dict(r) for r in rows],
+                    failed_runs,
+                    normalized[:10],
                 )
 
             res = query_sqlite_ro(ex_db, _load_execs)

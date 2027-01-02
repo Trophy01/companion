@@ -36,7 +36,7 @@ class HubLoadTests(unittest.TestCase):
 
 
 class HubHeartbeatTests(unittest.IsolatedAsyncioTestCase):
-    async def test_websocket_heartbeat_is_thirty_seconds(self):
+    async def test_websocket_heartbeat_is_ten_seconds(self):
         with patch.object(main, "Tokens", return_value=object()):
             hub = main.Hub()
         websocket = _ClosedWebSocket()
@@ -45,7 +45,7 @@ class HubHeartbeatTests(unittest.IsolatedAsyncioTestCase):
             await hub.ws(object())
             await asyncio.sleep(0)
 
-        create_ws.assert_called_once_with(heartbeat=30, max_msg_size=1024 * 1024)
+        create_ws.assert_called_once_with(heartbeat=10, max_msg_size=1024 * 1024)
 
 
 if __name__ == "__main__":
